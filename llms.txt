@@ -73,6 +73,10 @@ Native Swift concurrency SDK. See README.md and the public Swift SDK reference
 for the full API. Use canonical market IDs (for example hl:0:BTC), keep monetary
 values as decimal strings, and preserve server authority for execution/risk.
 Public source preference is optional and reversible; Arca remains the default.
+GLL (ATLAS) ids are two segments ending in a number: gllt:3 on testnet,
+gll:4294967297 on mainnet. The mainnet number is unsigned 64-bit and can exceed
+Int: keep ids as strings and never parse the number. Market.index is 0 for
+mainnet GLL markets and is never an identifier.
 
 ## Aggregation watches and reconnects (2.12.1)
 

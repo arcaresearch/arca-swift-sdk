@@ -42,6 +42,18 @@ final class MarketDataRoutingTests: XCTestCase {
         XCTAssertTrue(r.subscriptions.isEmpty)
         XCTAssertNil(r.direct(.quote(market: "hl:0:BTC", price: "101", timeMs: 1001), nowMs: 1001))
     }
+    /// GLL mainnet: `gll:<u64>` ids, index 0 (the 64-bit venue id never reaches the index), priced by Arca only.
+    func testGLLMainnetMarketDecodesAndStaysOnArca() throws {
+        let id = "gll:4294967297"
+        let m = try JSONDecoder().decode(Market.self, from: Data("""
+        {"name":"\(id)","venueSymbol":"BTCUSDT-PERP","symbol":"BTC","exchange":"gll","index":0,"szDecimals":5,"maxLeverage":40,"onlyIsolated":false}
+        """.utf8))
+        XCTAssertEqual(m.name, id); XCTAssertEqual(m.exchange, "gll"); XCTAssertEqual(m.index, 0)
+        XCTAssertTrue(isCanonicalMarketId(id)); XCTAssertTrue(isCanonicalMarketId("gll:18446744073709551615"))
+        let (r, _) = router([try market(), m])
+        XCTAssertFalse(r.subscriptions.contains { $0.market == id })
+        XCTAssertEqual(r.arcaPrices([id: "91000"]), [id: "91000"])
+    }
     func testRoutingPreservesArcaEnvelope() async {
         let manager = WebSocketManager(baseURL: URL(string: "http://localhost:1")!, token: "token", realmId: "realm")
         var events = await manager.events.makeAsyncIterator()
