@@ -1,0 +1,160 @@
+import XCTest
+@testable import ArcaSDK
+
+/// The wallet snapshot's Zero side (documents/contracts/atlas-user-owned-accounts.md).
+/// The fixtures are composed by the server's own WalletSnapshot
+/// (sdk/testdata/wallet-atlas/regenerate.sh) and shared with the Go,
+/// TypeScript and Kotlin SDKs.
+final class WalletAtlasTests: XCTestCase {
+
+    /// sdk/testdata/wallet-atlas, reached from this file inside the monorepo;
+    /// skipped when the SDK is built standalone.
+    private static var fixturesDirectory: URL {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        return url.appendingPathComponent("testdata/wallet-atlas")
+    }
+
+    private static func data(_ name: String) throws -> Data {
+        let url = fixturesDirectory.appendingPathComponent(name + ".json")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("fixtures not present at \(url.path)") }
+        return try Data(contentsOf: url)
+    }
+
+    private static func fixture(_ name: String) throws -> WalletSnapshot {
+        try JSONDecoder().decode(WalletSnapshot.self, from: data(name))
+    }
+
+    private static func encodedObject(_ snapshot: WalletSnapshot) throws -> NSDictionary {
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
+        return try XCTUnwrap(object as? NSDictionary)
+    }
+
+    private static func date(_ raw: String) throws -> Date {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return try XCTUnwrap(formatter.date(from: raw), raw)
+    }
+
+    func testSnapshotWithoutTheZeroSideDecodesAsBefore() throws {
+        let without = try Self.fixture("00-without-atlas")
+        XCTAssertNil(without.cashBalances)
+        XCTAssertNil(without.atlas)
+        let encoded = try Self.encodedObject(without)
+        XCTAssertNil(encoded["cashBalances"])
+        XCTAssertNil(encoded["atlas"])
+    }
+
+    func testTheZeroSideLeavesTheRestOfTheSnapshotUnchanged() throws {
+        let with = try Self.encodedObject(Self.fixture("01-atlas-current")).mutableCopy() as! NSMutableDictionary
+        XCTAssertNotNil(with["cashBalances"])
+        XCTAssertNotNil(with["atlas"])
+        with.removeObjects(forKeys: ["cashBalances", "atlas"])
+        XCTAssertEqual(with, try Self.encodedObject(Self.fixture("00-without-atlas")))
+    }
+
+    func testBothCashBalancesWithTheirCurrenciesNeverAdded() throws {
+        let snapshot = try Self.fixture("01-atlas-current")
+        let balances = try XCTUnwrap(snapshot.cashBalances)
+        XCTAssertEqual(balances.count, 2)
+        let usdc = balances[0], usdt = balances[1]
+        XCTAssertEqual(usdc.typedSide, .hyperevm)
+        XCTAssertEqual(usdc.currency, "USDC")
+        XCTAssertEqual(usdc.amountMicro, snapshot.cash.balances.confirmedMicro)
+        XCTAssertNil(usdc.asOf)
+        XCTAssertNil(usdc.staleAt)
+        XCTAssertEqual(usdt.typedSide, .zero)
+        XCTAssertEqual(usdt.currency, "USDT")
+        XCTAssertEqual(usdt.venue, "gll")
+        XCTAssertEqual(usdt.address, "0xaa")
+        XCTAssertEqual(usdt.state, "active")
+        XCTAssertEqual(usdt.amountMicro, "125000000")
+        XCTAssertEqual(usdt.availableMicro, "125000000")
+        XCTAssertEqual(usdt.asOf, "2026-11-29T20:15:03.123000Z")
+        XCTAssertEqual(usdt.readAt, "2026-11-29T20:15:04.123000Z")
+        XCTAssertEqual(usdt.staleAt, "2026-11-29T20:16:03.123000Z")
+        XCTAssertTrue(usdt.current)
+        // The USDC totals and every money figure are the USDC side alone.
+        XCTAssertEqual(snapshot.totals.cashMicro, usdc.amountMicro)
+        let with = WalletMoney.compose(snapshot), without = WalletMoney.compose(try Self.fixture("00-without-atlas"))
+        XCTAssertEqual(with.total.settledMicro, without.total.settledMicro)
+        XCTAssertEqual(with.cash.settledMicro, without.cash.settledMicro)
+    }
+
+    func testTheAtlasBlockWithItsTimesAndAccounts() throws {
+        let atlas = try XCTUnwrap(Self.fixture("01-atlas-current").atlas)
+        XCTAssertEqual(atlas.venue, "gll")
+        XCTAssertEqual(atlas.currency, "USDT")
+        XCTAssertEqual(atlas.readAt, "2026-11-29T20:15:04.123000Z")
+        XCTAssertEqual(atlas.staleAt, "2026-11-29T20:16:03.123000Z")
+        XCTAssertEqual(atlas.wallet.address, "0xaa")
+        XCTAssertEqual(atlas.wallet.state, "active")
+        XCTAssertTrue(atlas.wallet.termsCurrent)
+        XCTAssertEqual(atlas.wallet.cashKeys, "owner_only")
+        XCTAssertEqual(atlas.wallet.blockedBy, [])
+        XCTAssertEqual(atlas.accounts.map(\.arcaId), ["obj_open", "obj_new", "obj_aside"])
+        XCTAssertEqual(atlas.accounts.map(\.state), ["open", "awaiting_account", "set_aside"])
+        XCTAssertEqual(atlas.accounts.map(\.accountAddress), ["0xb1", "", "0xb3"])
+        XCTAssertEqual(atlas.accounts.map(\.agentAddress), ["0xc1", "", ""])
+        let open = try XCTUnwrap(atlas.account(arcaId: "obj_open"))
+        XCTAssertEqual(open.labels["name"], "ATLAS 1")
+        XCTAssertEqual(open.balances?.equityMicro, "41500000")
+        XCTAssertEqual(open.asOf, "2026-11-29T20:15:03.123000Z")
+        XCTAssertNil(atlas.accounts[1].balances)
+        XCTAssertEqual(atlas.accounts[1].labels, [:])
+        XCTAssertEqual(atlas.slots, WalletAtlasSlots(limit: 10, inUse: 2, setAside: 1))
+        XCTAssertEqual(atlas.totals.cashMicro, "125000000")
+        XCTAssertEqual(atlas.totals.tradingMicro, "41500000")
+        XCTAssertEqual(atlas.totals.totalMicro, "166500000")
+        XCTAssertTrue(atlas.totals.complete)
+        XCTAssertTrue(atlas.totals.current)
+    }
+
+    /// No new snapshot is pushed when a reading only ages: a figure current
+    /// when composed stops being current on the device's clock at staleAt.
+    func testIsCurrentComparesTheDevicesClockWithStaleAt() throws {
+        let snapshot = try Self.fixture("01-atlas-current")
+        let usdt = try XCTUnwrap(snapshot.cashBalances?[1]), atlas = try XCTUnwrap(snapshot.atlas)
+        let staleAt = try Self.date(usdt.staleAt ?? "")
+        let before = staleAt.addingTimeInterval(-1)
+        XCTAssertTrue(usdt.isCurrent(at: before))
+        XCTAssertTrue(atlas.isCurrent(at: before))
+        XCTAssertTrue(atlas.isCurrent(atlas.accounts[0], at: before))
+        XCTAssertFalse(usdt.isCurrent(at: staleAt))
+        XCTAssertFalse(atlas.isCurrent(at: staleAt))
+        XCTAssertFalse(atlas.isCurrent(atlas.accounts[0], at: staleAt.addingTimeInterval(60)))
+        // The HyperEVM entry has no staleAt; its freshness is the cash block's.
+        XCTAssertTrue(try XCTUnwrap(snapshot.cashBalances?[0]).isCurrent(at: staleAt.addingTimeInterval(3600)))
+    }
+
+    func testAReadingComposedAfterStaleAtIsServedAndNotCurrent() throws {
+        let snapshot = try Self.fixture("02-atlas-stale")
+        let usdt = try XCTUnwrap(snapshot.cashBalances?[1]), atlas = try XCTUnwrap(snapshot.atlas)
+        XCTAssertFalse(usdt.current)
+        XCTAssertEqual(usdt.amountMicro, "125000000")
+        XCTAssertFalse(usdt.isCurrent(at: try Self.date(usdt.readAt ?? "")))
+        XCTAssertFalse(atlas.totals.current)
+        XCTAssertTrue(atlas.totals.complete)
+        XCTAssertFalse(atlas.isCurrent(at: try Self.date(atlas.readAt)))
+    }
+
+    func testAPreCashWalletCarriesTheZeroSide() throws {
+        let snapshot = try Self.fixture("03-pre-cash-atlas")
+        XCTAssertEqual(snapshot.boundaryId, "")
+        XCTAssertEqual(snapshot.cashBalances?.map(\.currency), ["USDC", "USDT"])
+        XCTAssertEqual(snapshot.cashBalances?.map(\.amountMicro), ["0", "125000000"])
+        XCTAssertNotNil(snapshot.atlas)
+    }
+
+    /// Fields the server always sends decode with defaults when absent, so a
+    /// trimmed or older Zero side never fails the whole snapshot.
+    func testASparseZeroSideStillDecodes() throws {
+        let entry = try JSONDecoder().decode(WalletCashBalance.self, from: Data(#"{"side":"zero","currency":"USDT"}"#.utf8))
+        XCTAssertEqual(entry.amountMicro, "0")
+        XCTAssertFalse(entry.current)
+        XCTAssertFalse(entry.isCurrent())
+        let atlas = try JSONDecoder().decode(WalletAtlas.self, from: Data(#"{"wallet":{},"totals":{"cashMicro":"0","tradingMicro":"0","totalMicro":"0","complete":false,"current":false}}"#.utf8))
+        XCTAssertEqual(atlas.accounts, [])
+        XCTAssertFalse(atlas.isCurrent())
+    }
+}

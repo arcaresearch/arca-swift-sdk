@@ -141,6 +141,30 @@ root, the money moving between them (`moving`), the funding operations and
 streams it (`AsyncThrowingStream<WalletSnapshot, Error>`) with the same
 resume and backoff as `walletAccountEvents`, keyed on `watermark.sequence`.
 
+ATLAS Cash and accounts (not available yet). ATLAS is not live; no snapshot
+carries these members today. For an owner with an ATLAS wallet,
+`WalletSnapshot` gains two OPTIONAL members, both nil otherwise (a snapshot
+without them is unchanged): `cashBalances: [WalletCashBalance]?` lists each Cash
+balance with its `currency`, `side` `hyperevm` (USDC, repeats `cash.balances`, no
+times) first and `zero` (USDT, the ATLAS wallet's Main account: `venue`,
+`address`, `state`, `asOf`, `readAt`, `staleAt`) second, `typedSide` →
+`WalletCashSide`; `atlas: WalletAtlas?` carries `venue`, `currency`, `wallet`
+(`address`, `state`, `termsCurrent`, `cashKeys`, `blockedBy`), `accounts` (each
+`arcaId`, `arcaPath`, `labels`, `accountAddress` (empty until the venue has it),
+`agentAddress` (Arca's trading key, empty until issued), `state` (incl.
+`set_aside`), `trading`, `delegation`, `balances` (nil when no figure), `asOf`,
+`current`, `setAsideAt`, `reusedAt`; `account(arcaId:)`), `slots`, `totals`
+(micro-USDT, `totalMicro = cashMicro + tradingMicro`), `readAt`, `staleAt`. USDC
+and USDT are two currencies: NEVER add them; `totals`, `accounting` and the money
+figures stay USDC. Staleness: no snapshot is pushed when a reading only ages, so
+use `WalletCashBalance.isCurrent(at:)`, `WalletAtlas.isCurrent(at:)` and
+`WalletAtlas.isCurrent(_ account:at:)`: true only while `current` is true and the
+device's clock is before `staleAt` (an unparseable `staleAt` counts as passed; the
+HyperEVM entry returns `current`). Past it keep showing the amount as of `asOf`
+(never zero, never hidden). Contract:
+documents/contracts/atlas-user-owned-accounts.md ("The wallet snapshot");
+fixtures sdk/testdata/wallet-atlas/.
+
 Settlement may use the frozen pre-operation balance plus the confirmed change
 when an older buffered venue update cannot establish whether it already includes
 the transfer. Trading changes during that hold follow on the next qualifying
