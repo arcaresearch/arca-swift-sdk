@@ -72,6 +72,12 @@ public extension Arca {
     ///     render(money.total, money.cash, money.orderedAccounts)
     /// }
     /// ```
+    ///
+    /// An empty `boundaryId` opens the owner's wallet before Cash setup (the
+    /// pre-Cash snapshot) and follows it into the Cash wallet when Cash is set
+    /// up. `ownerAddress` is the owner the product recorded for the user,
+    /// never a wallet picked by position: with two embedded wallets (main and
+    /// ATLAS) a positional pick opens the wrong wallet or none.
     func watchWalletMoney(ownerAddress: String, arcaPath: String, boundaryId: String) -> WalletMoneyWatchStream {
         let stream = WalletMoneyWatchStream(log: log)
         let events = walletSnapshotEvents(ownerAddress: ownerAddress, arcaPath: arcaPath, boundaryId: boundaryId)
