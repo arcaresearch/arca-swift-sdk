@@ -548,6 +548,9 @@ public final class Arca: Sendable {
                merged.size > 0 {
                 let mergedNotional = merged.size * merged.entry
                 var mmMerged = 0.0
+                // Without a usable tier table or rate the maintenance margin is
+                // unknown, and an estimate from zero would be a guess.
+                var maintenanceKnown = true
 
                 if let tiers = opts.marginTiers, !tiers.isEmpty {
                     var mmDeduction = 0.0
@@ -572,11 +575,13 @@ public final class Arca: Sendable {
                     mmMerged = mergedNotional * mmActiveRate - mmDeduction
                 } else if let mmrStr = opts.maintenanceMarginRate, let mmr = Double(mmrStr), mmr >= 0, mmr.isFinite {
                     mmMerged = mmr * mergedNotional
+                } else {
+                    maintenanceKnown = false
                 }
 
                 let equityPost = equity - estimatedFee
                 let marginAvail = equityPost - (otherMM + mmMerged)
-                if marginAvail > 0 {
+                if maintenanceKnown, marginAvail > 0 {
                     // At the fill instant, mid == price. The merged position's
                     // uPnL is invariant to the new fill, so equityPost only
                     // changes by the fee.
