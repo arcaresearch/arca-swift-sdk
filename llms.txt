@@ -208,12 +208,13 @@ state and boundary. `venue_pending` is not `completed`: completion requires
 the operation's `completed`/`succeeded` state and both ledger booking flags.
 
 `WalletSnapshot.atlasOperations` carries these full public funding-operation
-receipts separately from legacy `operations`, `moving`, and `totals`.
+receipts (same-wallet relayed transfers plus observed ATLAS deposits and
+withdrawals) separately from legacy `operations`, `moving`, and `totals`.
 `atlasOperationsTruncated` defaults false; true means the bounded list is
 not a complete history. These fields do not create another balance or
-spending limit. Delivery currently uses the existing Cash-boundary wallet
-stream; this does not certify delivery for an ATLAS-only owner without that
-boundary. No new polling loop or synthetic completion is provided.
+spending limit. Delivery wakes both Cash-bound and pre-Cash wallet streams
+(`atlas-root:<root>`) immediately when an ATLAS reading or operation changes.
+No new polling loop or synthetic completion is provided.
 
 `watchWalletMoney(ownerAddress:arcaPath:boundaryId:)` returns a
 `WalletMoneyWatchStream` whose `money` is the latest `WalletMoney`: a
