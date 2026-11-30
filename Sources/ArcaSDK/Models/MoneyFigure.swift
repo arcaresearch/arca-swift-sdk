@@ -307,7 +307,13 @@ public struct WalletMoney: Equatable, Sendable {
         // `cash.operations` and `pendingInMicro` (receivers and the linked
         // source), which `moving[]` does not list.
         let cashLegs = cashOwnLegs(snapshot)
-        var cash = MoneyFigure(kind: .cash, settledMicro: snapshot.cash.balances.confirmedMicro,
+        // With an ATLAS wallet (`usdTotals` present) Cash is shown as one: its
+        // figure is the combined USD Cash, USDC and USDT at par. What can be
+        // paid out stays the HyperEVM side's. An empty figure in `usdTotals`
+        // is one the server could not prove: unknown, never the USDC side alone.
+        let usd = snapshot.usdTotals
+        let cashMicro: String? = usd.map { $0.cashMicro.isEmpty ? nil : Optional($0.cashMicro) } ?? Optional(snapshot.cash.balances.confirmedMicro)
+        var cash = MoneyFigure(kind: .cash, settledMicro: cashMicro,
                                availableMicro: snapshot.cash.balances.availableMicro,
                                arriving: legs.cash.arriving + cashLegs.arriving, departing: legs.cash.departing + cashLegs.departing,
                                asOf: snapshot.cash.balances.asOf.time, current: snapshot.cash.walletState != WalletState.unavailable.rawValue,
@@ -330,13 +336,31 @@ public struct WalletMoney: Equatable, Sendable {
             accounts[account.arcaId] = figure
             order.append(account.arcaId)
         }
+        // ATLAS trading accounts, by the same arcaId, after the Hyperliquid
+        // ones: equity as the figure (the account's value, as a Hyperliquid
+        // account's total is), USDT at par. The accounts `usdTotals` counts:
+        // set-aside ones and ones not yet open at the venue are left out.
+        if usd != nil, let atlas = snapshot.atlas {
+            for account in atlas.accounts where !Self.atlasStatesOutsideTotals.contains(account.state) && accounts[account.arcaId] == nil {
+                let ends = legs.accounts[account.arcaId] ?? LegEnds()
+                accounts[account.arcaId] = MoneyFigure(
+                    kind: .account(arcaId: account.arcaId), settledMicro: account.balances?.equityMicro,
+                    availableMicro: account.balances?.availableMicro, arriving: ends.arriving, departing: ends.departing,
+                    asOf: account.asOf, current: account.current, source: "atlas_reading")
+                order.append(account.arcaId)
+            }
+        }
 
         // The total: `totals` verbatim, annotated only with legs that cross
         // the wallet boundary (Axiom 9.9); Cash's own sends and pending
         // receipts cross it too.
-        var total = MoneyFigure(kind: .total, settledMicro: snapshot.totals.totalMicro, availableMicro: nil,
+        // With an ATLAS wallet the total is `usdTotals` (USDC and USDT at par),
+        // so Cash and every account, ATLAS ones included, add up to it.
+        let totalMicro: String? = usd.map { $0.totalMicro.isEmpty ? nil : Optional($0.totalMicro) } ?? Optional(snapshot.totals.totalMicro)
+        var total = MoneyFigure(kind: .total, settledMicro: totalMicro, availableMicro: nil,
                                 arriving: legs.total.arriving + cashLegs.arriving, departing: legs.total.departing + cashLegs.departing,
-                                asOf: snapshot.composedAt.isEmpty ? nil : snapshot.composedAt, current: snapshot.totals.current, source: "totals")
+                                asOf: snapshot.composedAt.isEmpty ? nil : snapshot.composedAt, current: usd?.current ?? snapshot.totals.current,
+                                source: usd == nil ? "totals" : "usd_totals")
 
         // Predicted legs: only operations the frame does not carry yet.
         let framed = Set(snapshot.operations.compactMap(\.requestId)) .union(snapshot.operations.map(\.operationId))
@@ -367,11 +391,14 @@ public struct WalletMoney: Equatable, Sendable {
         }
 
         return WalletMoney(total: total, cash: cash, accounts: accounts, accountOrder: order, operations: snapshot.operations,
-                           watermark: snapshot.watermark, complete: snapshot.totals.complete, current: snapshot.totals.current,
+                           watermark: snapshot.watermark, complete: usd?.complete ?? snapshot.totals.complete, current: usd?.current ?? snapshot.totals.current,
                            diagnostics: diagnostics, snapshot: snapshot)
     }
 
     // MARK: - Legs
+
+    /// ATLAS account states that `usdTotals` does not count.
+    static let atlasStatesOutsideTotals: Set<String> = ["set_aside", "awaiting_account", "opening"]
 
     struct LegEnds {
         var arriving: [MoneyLeg] = []

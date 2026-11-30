@@ -74,7 +74,8 @@ final class WalletAtlasTests: XCTestCase {
         let with = try Self.encodedObject(Self.fixture("01-atlas-current")).mutableCopy() as! NSMutableDictionary
         XCTAssertNotNil(with["cashBalances"])
         XCTAssertNotNil(with["atlas"])
-        with.removeObjects(forKeys: ["cashBalances", "atlas"])
+        XCTAssertNotNil(with["usdTotals"])
+        with.removeObjects(forKeys: ["cashBalances", "atlas", "usdTotals"])
         XCTAssertEqual(with, try Self.encodedObject(Self.fixture("00-without-atlas")))
     }
 
@@ -99,11 +100,13 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertEqual(usdt.readAt, "2026-11-29T20:15:04.123000Z")
         XCTAssertEqual(usdt.staleAt, "2026-11-29T20:16:03.123000Z")
         XCTAssertTrue(usdt.current)
-        // The USDC totals and every money figure are the USDC side alone.
+        // `totals` stays the USDC side alone; the money frame shows Cash as
+        // one, both balances at par, from `usdTotals`.
         XCTAssertEqual(snapshot.totals.cashMicro, usdc.amountMicro)
+        XCTAssertEqual(snapshot.usdTotals?.cashMicro, "127630000")
         let with = WalletMoney.compose(snapshot), without = WalletMoney.compose(try Self.fixture("00-without-atlas"))
-        XCTAssertEqual(with.total.settledMicro, without.total.settledMicro)
-        XCTAssertEqual(with.cash.settledMicro, without.cash.settledMicro)
+        XCTAssertEqual(with.cash.settledMicro, "127630000")
+        XCTAssertEqual(with.cash.availableMicro, without.cash.availableMicro)
     }
 
     func testTheAtlasBlockWithItsTimesAndAccounts() throws {
