@@ -769,6 +769,12 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
     public let accounts: [WalletTradingAccount]
     public let moving: [WalletMoving]
     public let operations: [WalletFundingOperation]
+    /// Separate ATLAS funding-engine operations; never fold these into the
+    /// legacy USDC `operations`, `moving` or `totals` on the client.
+    public let atlasOperations: [FundingMoveOperation]?
+    private let atlasOperationsTruncatedValue: Bool?
+    /// True means this bounded receipt list is not a complete history.
+    public var atlasOperationsTruncated: Bool { atlasOperationsTruncatedValue == true }
     public let totals: WalletTotals
     public let accounting: WalletAccounting?
     public let attention: [String]
@@ -777,7 +783,8 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schema, realmId, ownerAddress, arcaPath, boundaryId, cash, cashTarget, cashAccount, cashBalances, atlas, usdTotals, accounts, moving
-        case operations, totals, accounting, attention, watermark, composedAt
+        case operations, atlasOperations, totals, accounting, attention, watermark, composedAt
+        case atlasOperationsTruncatedValue = "atlasOperationsTruncated"
     }
 
     public init(schema: Int = walletSnapshotSchema, realmId: String, ownerAddress: String, arcaPath: String, boundaryId: String,
@@ -785,7 +792,8 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
                 accounts: [WalletTradingAccount], moving: [WalletMoving], operations: [WalletFundingOperation],
                 totals: WalletTotals, accounting: WalletAccounting? = nil, attention: [String] = [],
                 watermark: WalletSnapshotWatermark, composedAt: String = "",
-                cashBalances: [WalletCashBalance]? = nil, atlas: WalletAtlas? = nil, usdTotals: WalletUSDTotals? = nil) {
+                cashBalances: [WalletCashBalance]? = nil, atlas: WalletAtlas? = nil, usdTotals: WalletUSDTotals? = nil,
+                atlasOperations: [FundingMoveOperation]? = nil, atlasOperationsTruncated: Bool = false) {
         self.schema = schema
         self.realmId = realmId
         self.ownerAddress = ownerAddress
@@ -800,6 +808,8 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
         self.accounts = accounts
         self.moving = moving
         self.operations = operations
+        self.atlasOperations = atlasOperations
+        self.atlasOperationsTruncatedValue = atlasOperationsTruncated ? true : nil
         self.totals = totals
         self.accounting = accounting
         self.attention = attention
@@ -823,6 +833,8 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
         accounts = try c.decodeIfPresent([WalletTradingAccount].self, forKey: .accounts) ?? []
         moving = try c.decodeIfPresent([WalletMoving].self, forKey: .moving) ?? []
         operations = try c.decodeIfPresent([WalletFundingOperation].self, forKey: .operations) ?? []
+        atlasOperations = try c.decodeIfPresent([FundingMoveOperation].self, forKey: .atlasOperations)
+        atlasOperationsTruncatedValue = try c.decodeIfPresent(Bool.self, forKey: .atlasOperationsTruncatedValue)
         totals = try c.decode(WalletTotals.self, forKey: .totals)
         accounting = try c.decodeIfPresent(WalletAccounting.self, forKey: .accounting)
         attention = try c.decodeIfPresent([String].self, forKey: .attention) ?? []

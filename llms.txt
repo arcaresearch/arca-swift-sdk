@@ -172,6 +172,47 @@ venue update; a missing opening balance remains unknown. Never add a completed
 deposit to the server's settled balance. This is a platform correction and does
 not require an SDK upgrade.
 
+Funding moves use `quoteFundingV9Move(_:)` (`FundingMoveQuoteRequest`),
+`createFundingV9Move(_:)` (`FundingMoveRequest`), `getFundingV9Move(_:)`,
+`resolveFundingV9Move(requestId:)`, and `retireFundingV9Move(_:)`. Legacy
+Hyperliquid selectors remain `fromArcaId` plus `toArcaId`, `setup`, or
+`recipient`; they are omitted for explicit ATLAS `from`/`to` endpoints.
+Each `FundingMoveEndRef` carries `venue: "gll"`, `kind: "cash" | "trading"`,
+the same recorded ATLAS `walletAddress`, and an `arcaId` only for trading.
+Mixed venues, wallets, incomplete endpoint pairs, and mixed legacy selectors
+are rejected before HTTP. Amounts remain integer strings: micro-USDC for
+legacy moves and micro-USDT when the quote's `currency` is `USDT`.
+
+`FundingMoveQuote.request(requestId:setup:setupDeadline:)` copies legacy
+reviewed terms. For ATLAS use
+`quote.atlasRequest(requestId: "original-request", walletAddress: recordedAtlasWallet)`.
+The recorded wallet is REQUIRED, including trading-to-trading moves; it is
+never inferred from a subaccount. The helper validates venue, currency,
+account addresses and paths, route, exact debit/arrival and zero-fee terms.
+It rejects noncanonical or over-255-bit raw amounts, amounts outside the
+inclusive quoted minimum/maximum, and unsupported deferred fee terms.
+It does not establish ownership, refresh a quote, or authorize spending.
+
+`FundingMoveAdmission.ownerAction` retains the exact request echo, typed data
+and notice. Independently verify the prepared transfer against the owner's
+recorded wallet, chosen accounts, amount and chain 33003 before asking the
+owner to sign. `submitFundingV9MoveSignature(moveId, txId:signature:)` sends
+only that explicitly supplied signature. Quote, admission, retirement and
+signature calls each transmit once; no automatic signer, mutation retry or
+execution loop is installed. Recover uncertainty under the original request
+ID; `absent`/404 is not a durable fence. `FundingMoveOperation.move.atlas`
+preserves movement ID, exact venue amount, wallet, ends, signature/booking
+state and boundary. `venue_pending` is not `completed`: completion requires
+the operation's `completed`/`succeeded` state and both ledger booking flags.
+
+`WalletSnapshot.atlasOperations` carries these full public funding-operation
+receipts separately from legacy `operations`, `moving`, and `totals`.
+`atlasOperationsTruncated` defaults false; true means the bounded list is
+not a complete history. These fields do not create another balance or
+spending limit. Delivery currently uses the existing Cash-boundary wallet
+stream; this does not certify delivery for an ATLAS-only owner without that
+boundary. No new polling loop or synthetic completion is provided.
+
 `watchWalletMoney(ownerAddress:arcaPath:boundaryId:)` returns a
 `WalletMoneyWatchStream` whose `money` is the latest `WalletMoney`: a
 `MoneyFigure` for the total, for Cash and for each account (`accounts`,

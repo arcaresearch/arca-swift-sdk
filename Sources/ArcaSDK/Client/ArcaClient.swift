@@ -98,6 +98,13 @@ public final class ArcaClient: @unchecked Sendable {
         try await executeWithAuthRetry(method: "POST", path: path, query: query, body: body)
     }
 
+    /// Funding mutations are one transmission. An unknown answer is recovered
+    /// by the caller's original request identity, never an automatic replay.
+    func postOnce<T: Decodable>(_ path: String, body: any Encodable) async throws -> T {
+        try Task.checkCancellation()
+        return try await requestOnce(method: "POST", path: path, body: body, classifyTransient: false)
+    }
+
     public func patch<T: Decodable>(_ path: String, query: [String: String]? = nil, body: (any Encodable)? = nil) async throws -> T {
         try await executeWithAuthRetry(method: "PATCH", path: path, query: query, body: body)
     }
@@ -202,7 +209,8 @@ public final class ArcaClient: @unchecked Sendable {
         method: String,
         path: String,
         query: [String: String]? = nil,
-        body: (any Encodable)? = nil
+        body: (any Encodable)? = nil,
+        classifyTransient: Bool = true
     ) async throws -> T {
         let url = buildURL(path: path, query: query)
         var request = URLRequest(url: url)
@@ -240,7 +248,7 @@ public final class ArcaClient: @unchecked Sendable {
             throw ArcaError.networkError(underlying: URLError(.badServerResponse))
         }
 
-        if Self.transientStatuses.contains(httpResponse.statusCode) {
+        if classifyTransient && Self.transientStatuses.contains(httpResponse.statusCode) {
             throw TransientHTTPError(statusCode: httpResponse.statusCode)
         }
 
