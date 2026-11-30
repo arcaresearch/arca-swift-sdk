@@ -361,7 +361,11 @@ public struct WalletMoney: Equatable, Sendable {
         // unavailable). The custody money is still known: the total is then
         // Cash + moving + trading from `usdTotals`, not current, source
         // "usd_custody". Components that do not parse leave it unknown.
-        let custody = usd.flatMap { $0.totalMicro.isEmpty ? Self.custodyMicro($0) : nil }
+        // Only with no source amount known: a source balance that is known
+        // but could not be placed (a deposit in flight) keeps the total
+        // unknown, never the smaller custody total.
+        let noKnownSource = snapshot.accounting?.sourceMicro == nil
+        let custody = usd.flatMap { $0.totalMicro.isEmpty && noKnownSource ? Self.custodyMicro($0) : nil }
         let totalMicro: String? = usd.map { $0.totalMicro.isEmpty ? custody : Optional($0.totalMicro) } ?? Optional(snapshot.totals.totalMicro)
         var total = MoneyFigure(kind: .total, settledMicro: totalMicro, availableMicro: nil,
                                 arriving: legs.total.arriving + cashLegs.arriving, departing: legs.total.departing + cashLegs.departing,

@@ -77,6 +77,18 @@ final class AtlasWalletMoneyTests: XCTestCase {
         let fixed = WalletMoney.compose(try Self.fixture("05-atlas-unproven-source"))
         XCTAssertEqual(fixed.total.settledMicro, "400240000")
         XCTAssertEqual(fixed.total.source, "usd_totals")
+        // A source balance that is known but could not be placed (a deposit
+        // in flight) keeps the total unknown, never the smaller custody total.
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        url.appendPathComponent("testdata/wallet-atlas/06-atlas-unproven-source-before-fix.json")
+        var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var accounting = try XCTUnwrap(wire["accounting"] as? [String: Any])
+        accounting["sourceMicro"] = "1000000000"
+        wire["accounting"] = accounting
+        let gap = WalletMoney.compose(try JSONDecoder().decode(WalletSnapshot.self, from: JSONSerialization.data(withJSONObject: wire)))
+        XCTAssertNil(gap.total.settledMicro)
+        XCTAssertEqual(gap.cash.settledMicro, "2630000")
     }
 
     /// Review finding 5 (2026-11-30): combined Cash took its figure from
