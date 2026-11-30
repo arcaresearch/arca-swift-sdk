@@ -49,6 +49,17 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertTrue(money.current)
     }
 
+    /// A verified ATLAS wallet the venue has not funded (2026-11-30, an
+    /// owner's Cash and total blank on Gobi Live): it decodes, its Cash is
+    /// exactly 0, and Cash and the total stay the HyperEVM side's, known.
+    func testANotFundedAtlasWalletKeepsCashAndTheTotalKnown() throws {
+        let money = WalletMoney.compose(try Self.fixture("04-atlas-not-funded"))
+        XCTAssertEqual(money.cash.settledMicro, "2630000")
+        XCTAssertEqual(money.total.settledMicro, "2630000")
+        XCTAssertEqual(money.accountOrder, ["trading"])
+        XCTAssertTrue(money.complete)
+    }
+
     func testAStaleReadingMakesTheFrameNotCurrent() throws {
         let money = WalletMoney.compose(try Self.fixture("02-atlas-stale"))
         XCTAssertEqual(money.total.settledMicro, "169130000")
