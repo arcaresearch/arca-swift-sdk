@@ -69,11 +69,11 @@ extension SimMarginSummary {
         crossUsdtQuantity = try c.decodeIfPresent(String.self, forKey: .crossUsdtQuantity)
     }
 
-    /// On an ATLAS account with an isolated position, the served margins count
-    /// the cross book only while `equity` counts the isolated pools too, so
-    /// equity less either would read too high. Until Arca serves a cross
-    /// summary they are unknown (empty), never a figure that disagrees with
-    /// `equity`.
+    /// On an ATLAS account with positions and no `crossMarginSummary` (an
+    /// isolated position, or one whose mode no reading has given), the served
+    /// margins count the cross book only while `equity` counts the isolated
+    /// pools too, so equity less either would read too high. They are then
+    /// unknown (empty), never a figure that disagrees with `equity`.
     func withoutCrossOnlyMargins() -> SimMarginSummary {
         SimMarginSummary(equity: equity, initialMarginUsed: "", maintenanceMarginRequired: "", availableToWithdraw: availableToWithdraw,
                          totalNtlPos: totalNtlPos, totalUnrealizedPnl: totalUnrealizedPnl, totalRawUsd: totalRawUsd,
@@ -411,9 +411,11 @@ public struct ExchangeState: Codable, Sendable {
         let summary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .marginSummary) ?? .unknown
         let source = try container.decodeIfPresent(String.self, forKey: .stateSource)
         let decodedPositions = try container.decodeIfPresent([SimPosition].self, forKey: .positions) ?? []
-        marginSummary = source == "atlas_records" && decodedPositions.contains { $0.marginMode == .isolated }
-            ? summary.withoutCrossOnlyMargins() : summary
         crossMarginSummary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .crossMarginSummary)
+        // Arca serves an ATLAS account's cross summary when every position is
+        // known to be cross; without it, positions make the margins unknown.
+        marginSummary = source == "atlas_records" && crossMarginSummary == nil && !decodedPositions.isEmpty
+            ? summary.withoutCrossOnlyMargins() : summary
         crossMaintenanceMarginUsed = try container.decodeIfPresent(String.self, forKey: .crossMaintenanceMarginUsed)
         positions = try container.decodeIfPresent([SimPosition].self, forKey: .positions) ?? []
         openOrders = try container.decodeIfPresent([SimOrder].self, forKey: .openOrders) ?? []
@@ -1367,7 +1369,10 @@ extension ExchangeState {
         // so it is kept as served and only the positions are re-marked.
         let atlas = stateSource == "atlas_records"
         let newSummary = atlas ? marginSummary.remarkedForAtlas(positions: newPositions) : marginSummary.revalued(positions: newPositions)
-        let newCross = atlas ? crossMarginSummary : crossMarginSummary?.revalued(positions: newPositions.filter { $0.marginMode == .cross })
+        // An ATLAS cross summary is served only when every position is cross,
+        // so it is the whole account and is re-marked as the summary is.
+        let newCross = atlas ? crossMarginSummary?.remarkedForAtlas(positions: newPositions)
+            : crossMarginSummary?.revalued(positions: newPositions.filter { $0.marginMode == .cross })
         return ExchangeState(
             account: account, marginSummary: newSummary,
             crossMarginSummary: newCross,

@@ -75,6 +75,10 @@ final class AtlasExchangeReadsTests: XCTestCase {
         XCTAssertEqual(got.marginSummary.maintenanceMarginRequired, "15")
         XCTAssertEqual(got.marginSummary.maintenanceBuffer, "45")
         XCTAssertEqual(got.marginSummary.crossUsdtQuantity, "40")
+        // The cross summary is the whole account (every position cross) and
+        // is re-marked the same way.
+        XCTAssertEqual(got.crossMarginSummary.flatMap { Decimal(string: $0.equity) }, 80)
+        XCTAssertEqual(got.crossMarginSummary?.initialMarginUsed, "30.54")
     }
 
     private static let markets: [String: Market] = {
@@ -83,15 +87,22 @@ final class AtlasExchangeReadsTests: XCTestCase {
         return Dictionary(uniqueKeysWithValues: list.map { ($0.name, $0) })
     }()
 
-    /// At the reading's own mark the SDK's buffer equals the venue's; the
+    /// Check 1: at the state's own mark the tiered maintenance reproduces the
+    /// served `maintenanceMarginRequired` and the buffer equals the ledger's
+    /// (cross USDT + open P&L - maintenance), one computation at the same
+    /// marks; the venue's `maintenanceBuffer` is not the reference. The
     /// estimate is Hyperliquid's one-tier formula there and moves with the mark.
-    func testTheLiquidationEstimateEqualsTheVenueBufferAndMovesWithTheMark() throws {
+    func testTheLiquidationEstimateEqualsTheLedgerBufferAndMovesWithTheMark() throws {
         let state = try Self.data("state-with-figures", as: ExchangeState.self)
         let p = try XCTUnwrap(state.positions.first)
         let size = try XCTUnwrap(Double(p.size)), entry = try XCTUnwrap(Double(p.entryPrice)), pnl = try XCTUnwrap(p.unrealizedPnl.flatMap(Double.init))
         let mark = entry + pnl / size
-        let buffer = try XCTUnwrap(Double(state.marginSummary.crossUsdtQuantity ?? "")) + size * (mark - entry) - size * mark * 0.0125
-        XCTAssertEqual(buffer, try XCTUnwrap(Double(state.marginSummary.maintenanceBuffer ?? "")), accuracy: 1e-9)
+        let mm = size * mark * 0.0125
+        XCTAssertEqual(mm, try XCTUnwrap(Double(state.marginSummary.maintenanceMarginRequired)), accuracy: 1e-9)
+        let cash = try XCTUnwrap(Double(state.marginSummary.crossUsdtQuantity ?? ""))
+        let buffer = cash + size * (mark - entry) - mm
+        let ledger = cash + (try XCTUnwrap(Double(state.marginSummary.totalUnrealizedPnl))) - (try XCTUnwrap(Double(state.marginSummary.maintenanceMarginRequired)))
+        XCTAssertEqual(buffer, ledger, accuracy: 1e-9)
         let atReading = state.withLiquidationEstimates(markets: Self.markets)
         XCTAssertEqual(try XCTUnwrap(atReading.positions.first?.liquidationPrice.flatMap(Double.init)), 60000 - 45 / (0.02 * (1 - 0.0125)), accuracy: 1e-6)
         let mids = ["gll:4294967297": "61000"]
@@ -101,16 +112,25 @@ final class AtlasExchangeReadsTests: XCTestCase {
         XCTAssertNil(state.positions.first?.liquidationPrice)
     }
 
-    /// On an ATLAS state with an isolated position the served margins count
-    /// the cross book only while equity counts the isolated pools: they decode
-    /// as unknown. A cross-only ATLAS state and a Hyperliquid state keep them.
-    func testMarginsAreUnknownOnAnAtlasStateWithAnIsolatedPosition() throws {
+    /// Arca serves an ATLAS account's cross summary when every position is
+    /// known to be cross. With positions and none (an isolated position, or
+    /// one whose mode no reading has given) the served margins count the
+    /// cross book only while equity counts the isolated pools: they decode as
+    /// unknown. A state with the cross summary, one with no positions, and a
+    /// Hyperliquid state keep them.
+    func testMarginsAreUnknownOnAnAtlasStateWithPositionsAndNoCrossSummary() throws {
         var url = Self.fixturesDirectory.appendingPathComponent("state-with-figures.json")
         guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("fixtures not present") }
         var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         var data = try XCTUnwrap(root["data"] as? [String: Any])
         let decode: ([String: Any]) throws -> ExchangeState = { try JSONDecoder().decode(ExchangeState.self, from: JSONSerialization.data(withJSONObject: $0)) }
+        XCTAssertNotNil(data["crossMarginSummary"])
         XCTAssertEqual(try decode(data).marginSummary.initialMarginUsed, "30.54")
+        data.removeValue(forKey: "crossMarginSummary")
+        XCTAssertEqual(try decode(data).marginSummary.initialMarginUsed, "", "a position whose mode no reading has given")
+        var flat = data
+        flat["positions"] = [[String: Any]]()
+        XCTAssertEqual(try decode(flat).marginSummary.initialMarginUsed, "30.54")
         var positions = try XCTUnwrap(data["positions"] as? [[String: Any]])
         positions[0]["marginMode"] = "isolated"
         data["positions"] = positions
