@@ -185,4 +185,24 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertEqual(atlas.accounts, [])
         XCTAssertFalse(atlas.isCurrent())
     }
+
+    /// The Cash allocation record with every member, written by the server's
+    /// own types: the apps derive auto-deposit and recovery from it.
+    func testTheCashAccountDecodesEveryMember() throws {
+        let a = try JSONDecoder().decode(WalletCashAccount.self, from: Self.data("07-cash-account"))
+        XCTAssertEqual(a.permissionVersion, 3)
+        XCTAssertEqual(a.recoveryReadyAt, 1796001900)
+        XCTAssertTrue(a.recoveryCommitted)
+        XCTAssertEqual(a.defaultAvailableMicro, "2600000")
+        XCTAssertEqual(a.depositAddresses.first?.address, "0x000000000000000000000000000000000000000d")
+        XCTAssertEqual(a.depositAddresses.first?.pendingBalance, "30000")
+        XCTAssertEqual(a.depositAddresses.first?.preferred, true)
+        XCTAssertEqual(a.activity.map(\.operationId), ["opr_1", "opr_2"])
+        XCTAssertEqual(a.activity[0].attribution, "auto_deposit")
+        XCTAssertEqual(a.activity[1].reason, "consent_expired")
+        XCTAssertNil(a.activity[1].amount)
+        let old = try JSONDecoder().decode(WalletCashAccount.self, from: Data(#"{"arcaPath":"/u/cash","accountStatus":"active"}"#.utf8))
+        XCTAssertEqual(old.depositAddresses, [])
+        XCTAssertEqual(old.permissionVersion, 0)
+    }
 }

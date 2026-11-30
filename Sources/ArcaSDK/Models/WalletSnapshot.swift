@@ -728,8 +728,25 @@ public struct WalletCashAccount: Codable, Equatable, Sendable {
     public let arcaPath: String
     public let localId: String
     public let accountStatus: String
+    /// The Cash account's permission version on chain.
+    public let permissionVersion: UInt64
+    /// Unix seconds from which a committed recovery may run; 0 when none.
+    public let recoveryReadyAt: UInt64
+    public let recoveryCommitted: Bool
+    /// The default allocation's balance and what of it is available, and
+    /// Cash not yet allocated, in micro-USDC.
+    public let defaultMicro: String
+    public let defaultAvailableMicro: String
+    public let unallocatedMicro: String
+    /// The Cash account's deposit addresses (auto-deposit).
+    public let depositAddresses: [WalletCashDepositAddress]
+    /// The Cash account's recent operations.
+    public let activity: [WalletCashOperation]
 
-    private enum CodingKeys: String, CodingKey { case arcaId, defaultArcaId, arcaPath, localId, accountStatus }
+    private enum CodingKeys: String, CodingKey {
+        case arcaId, defaultArcaId, arcaPath, localId, accountStatus, permissionVersion, recoveryReadyAt, recoveryCommitted,
+             defaultMicro, defaultAvailableMicro, unallocatedMicro, depositAddresses, activity
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -738,6 +755,90 @@ public struct WalletCashAccount: Codable, Equatable, Sendable {
         arcaPath = try c.decodeIfPresent(String.self, forKey: .arcaPath) ?? ""
         localId = try c.decodeIfPresent(String.self, forKey: .localId) ?? ""
         accountStatus = try c.decodeIfPresent(String.self, forKey: .accountStatus) ?? ""
+        permissionVersion = try c.decodeIfPresent(UInt64.self, forKey: .permissionVersion) ?? 0
+        recoveryReadyAt = try c.decodeIfPresent(UInt64.self, forKey: .recoveryReadyAt) ?? 0
+        recoveryCommitted = try c.decodeIfPresent(Bool.self, forKey: .recoveryCommitted) ?? false
+        defaultMicro = try c.decodeIfPresent(String.self, forKey: .defaultMicro) ?? ""
+        defaultAvailableMicro = try c.decodeIfPresent(String.self, forKey: .defaultAvailableMicro) ?? ""
+        unallocatedMicro = try c.decodeIfPresent(String.self, forKey: .unallocatedMicro) ?? ""
+        depositAddresses = try c.decodeIfPresent([WalletCashDepositAddress].self, forKey: .depositAddresses) ?? []
+        activity = try c.decodeIfPresent([WalletCashOperation].self, forKey: .activity) ?? []
+    }
+}
+
+/// One of the Cash account's deposit addresses: money sent to `address` on
+/// `chainId` is swept into Cash. `pendingBalance` arrived and is not swept yet.
+public struct WalletCashDepositAddress: Codable, Equatable, Sendable {
+    public let id: String
+    public let boundaryId: String
+    public let chain: String
+    public let chainId: String
+    public let tokenAddress: String
+    public let address: String
+    public let method: String
+    public let version: Int
+    public let recipeId: String
+    public let factoryAddress: String
+    public let lifecycle: String
+    public let preferred: Bool
+    public let pendingBalance: String
+    public let blockNumber: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case id, boundaryId, chain, chainId, tokenAddress, address, method, version, recipeId, factoryAddress, lifecycle, preferred, pendingBalance, blockNumber
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func s(_ k: CodingKeys) throws -> String { try c.decodeIfPresent(String.self, forKey: k) ?? "" }
+        id = try s(.id); boundaryId = try s(.boundaryId); chain = try s(.chain); chainId = try s(.chainId)
+        tokenAddress = try s(.tokenAddress); address = try s(.address); method = try s(.method)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 0
+        recipeId = try s(.recipeId); factoryAddress = try s(.factoryAddress); lifecycle = try s(.lifecycle)
+        preferred = try c.decodeIfPresent(Bool.self, forKey: .preferred) ?? false
+        pendingBalance = try s(.pendingBalance)
+        blockNumber = try c.decodeIfPresent(UInt64.self, forKey: .blockNumber) ?? 0
+    }
+}
+
+/// One Cash operation in `cashAccount.activity`. Optional members are nil
+/// when the server leaves them out.
+public struct WalletCashOperation: Codable, Equatable, Sendable {
+    public let id: String
+    public let operationId: String
+    public let boundaryId: String
+    public let arcaPath: String
+    public let kind: String
+    public let status: String
+    public let createdAt: String
+    public let arcaId: String?
+    public let allocationAccountId: String?
+    public let depositAddressId: String?
+    public let amount: String?
+    public let txHash: String?
+    public let updatedAt: String?
+    public let error: String?
+    /// The bounded failure code set with `error` when `status` is failed.
+    public let reason: String?
+    public let actionProposalId: String?
+    public let counterpart: String?
+    public let attribution: String?
+    public let reference: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, operationId, boundaryId, arcaPath, kind, status, createdAt, arcaId, allocationAccountId, depositAddressId, amount, txHash,
+             updatedAt, error, reason, actionProposalId, counterpart, attribution, reference
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func s(_ k: CodingKeys) throws -> String { try c.decodeIfPresent(String.self, forKey: k) ?? "" }
+        func o(_ k: CodingKeys) throws -> String? { try c.decodeIfPresent(String.self, forKey: k) }
+        id = try s(.id); operationId = try s(.operationId); boundaryId = try s(.boundaryId); arcaPath = try s(.arcaPath)
+        kind = try s(.kind); status = try s(.status); createdAt = try s(.createdAt)
+        arcaId = try o(.arcaId); allocationAccountId = try o(.allocationAccountId); depositAddressId = try o(.depositAddressId)
+        amount = try o(.amount); txHash = try o(.txHash); updatedAt = try o(.updatedAt); error = try o(.error); reason = try o(.reason)
+        actionProposalId = try o(.actionProposalId); counterpart = try o(.counterpart); attribution = try o(.attribution); reference = try o(.reference)
     }
 }
 
