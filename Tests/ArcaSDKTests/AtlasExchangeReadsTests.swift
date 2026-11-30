@@ -81,6 +81,25 @@ final class AtlasExchangeReadsTests: XCTestCase {
         XCTAssertEqual(got.crossMarginSummary?.initialMarginUsed, "30.54")
     }
 
+    /// The cross summary is the cross book: an isolated position's P&L stays out of it.
+    func testTheCrossSummaryIsRemarkedFromTheCrossPositionsOnly() throws {
+        var url = Self.fixturesDirectory.appendingPathComponent("state-with-figures.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("fixtures not present") }
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var data = try XCTUnwrap(root["data"] as? [String: Any])
+        var positions = try XCTUnwrap(data["positions"] as? [[String: Any]])
+        var isolated = positions[0]
+        isolated["id"] = "pos_2"; isolated["market"] = "gll:4294967298"; isolated["marginMode"] = "isolated"
+        isolated["isolatedMargin"] = "50"; isolated["unrealizedPnl"] = "7"
+        positions.append(isolated)
+        data["positions"] = positions
+        let state = try JSONDecoder().decode(ExchangeState.self, from: JSONSerialization.data(withJSONObject: data))
+        let got = state.revalued(with: ["gll:4294967297": "61000"])
+        XCTAssertEqual(got.crossMarginSummary.flatMap { Decimal(string: $0.equity) }, 80)
+        XCTAssertEqual(got.crossMarginSummary.flatMap { Decimal(string: $0.totalUnrealizedPnl) }, 40)
+        url = url.deletingLastPathComponent()
+    }
+
     private static let markets: [String: Market] = {
         let json = #"[{"name":"gll:4294967297","symbol":"BTC","exchange":"gll","index":0,"szDecimals":5,"maxLeverage":40,"onlyIsolated":false,"takerFeeRate":"0.00045","marginTiers":[{"notionalCapUsd":5000000,"imrBps":250,"mmrBps":125},{"imrBps":500,"mmrBps":250}]}]"#
         let list = try! JSONDecoder().decode([Market].self, from: Data(json.utf8))

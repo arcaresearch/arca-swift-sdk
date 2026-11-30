@@ -69,8 +69,8 @@ extension SimMarginSummary {
         crossUsdtQuantity = try c.decodeIfPresent(String.self, forKey: .crossUsdtQuantity)
     }
 
-    /// On an ATLAS account with positions and no `crossMarginSummary` (an
-    /// isolated position, or one whose mode no reading has given), the served
+    /// On an ATLAS account with positions and no `crossMarginSummary` (a
+    /// position's mode or an isolated pool unknown), the served
     /// margins count the cross book only while `equity` counts the isolated
     /// pools too, so equity less either would read too high. They are then
     /// unknown (empty), never a figure that disagrees with `equity`.
@@ -415,8 +415,9 @@ public struct ExchangeState: Codable, Sendable {
         let source = try container.decodeIfPresent(String.self, forKey: .stateSource)
         let decodedPositions = try container.decodeIfPresent([SimPosition].self, forKey: .positions) ?? []
         crossMarginSummary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .crossMarginSummary)
-        // Arca serves an ATLAS account's cross summary when every position is
-        // known to be cross; without it, positions make the margins unknown.
+        // Arca serves an ATLAS account's cross summary (the cross book) while
+        // every position's mode and isolated pool is known; without it,
+        // positions make the margins unknown.
         marginSummary = source == "atlas_records" && crossMarginSummary == nil && !decodedPositions.isEmpty
             ? summary.withoutCrossOnlyMargins() : summary
         crossMaintenanceMarginUsed = try container.decodeIfPresent(String.self, forKey: .crossMaintenanceMarginUsed)
@@ -1372,9 +1373,9 @@ extension ExchangeState {
         // so it is kept as served and only the positions are re-marked.
         let atlas = stateSource == "atlas_records"
         let newSummary = atlas ? marginSummary.remarkedForAtlas(positions: newPositions) : marginSummary.revalued(positions: newPositions)
-        // An ATLAS cross summary is served only when every position is cross,
-        // so it is the whole account and is re-marked as the summary is.
-        let newCross = atlas ? crossMarginSummary?.remarkedForAtlas(positions: newPositions)
+        // An ATLAS cross summary is the cross book: re-marked from the cross
+        // positions only, as Arca composes it (cross USDT + cross P&L).
+        let newCross = atlas ? crossMarginSummary?.remarkedForAtlas(positions: newPositions.filter { $0.marginMode == .cross })
             : crossMarginSummary?.revalued(positions: newPositions.filter { $0.marginMode == .cross })
         return ExchangeState(
             account: account, marginSummary: newSummary,
