@@ -69,6 +69,17 @@ extension SimMarginSummary {
         crossUsdtQuantity = try c.decodeIfPresent(String.self, forKey: .crossUsdtQuantity)
     }
 
+    /// On an ATLAS account with an isolated position, the served margins count
+    /// the cross book only while `equity` counts the isolated pools too, so
+    /// equity less either would read too high. Until Arca serves a cross
+    /// summary they are unknown (empty), never a figure that disagrees with
+    /// `equity`.
+    func withoutCrossOnlyMargins() -> SimMarginSummary {
+        SimMarginSummary(equity: equity, initialMarginUsed: "", maintenanceMarginRequired: "", availableToWithdraw: availableToWithdraw,
+                         totalNtlPos: totalNtlPos, totalUnrealizedPnl: totalUnrealizedPnl, totalRawUsd: totalRawUsd,
+                         maintenanceBuffer: maintenanceBuffer, crossUsdtQuantity: crossUsdtQuantity)
+    }
+
     /// Every figure unknown: an ATLAS account with no stored reading yet.
     static let unknown = SimMarginSummary(equity: "", initialMarginUsed: "", maintenanceMarginRequired: "", availableToWithdraw: "", totalNtlPos: "", totalUnrealizedPnl: "", totalRawUsd: nil)
 }
@@ -397,7 +408,11 @@ public struct ExchangeState: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         account = try container.decode(SimAccount.self, forKey: .account)
         // An ATLAS account with no stored reading has no margin summary.
-        marginSummary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .marginSummary) ?? .unknown
+        let summary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .marginSummary) ?? .unknown
+        let source = try container.decodeIfPresent(String.self, forKey: .stateSource)
+        let decodedPositions = try container.decodeIfPresent([SimPosition].self, forKey: .positions) ?? []
+        marginSummary = source == "atlas_records" && decodedPositions.contains { $0.marginMode == .isolated }
+            ? summary.withoutCrossOnlyMargins() : summary
         crossMarginSummary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .crossMarginSummary)
         crossMaintenanceMarginUsed = try container.decodeIfPresent(String.self, forKey: .crossMaintenanceMarginUsed)
         positions = try container.decodeIfPresent([SimPosition].self, forKey: .positions) ?? []

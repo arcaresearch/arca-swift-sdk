@@ -101,6 +101,29 @@ final class AtlasExchangeReadsTests: XCTestCase {
         XCTAssertNil(state.positions.first?.liquidationPrice)
     }
 
+    /// On an ATLAS state with an isolated position the served margins count
+    /// the cross book only while equity counts the isolated pools: they decode
+    /// as unknown. A cross-only ATLAS state and a Hyperliquid state keep them.
+    func testMarginsAreUnknownOnAnAtlasStateWithAnIsolatedPosition() throws {
+        var url = Self.fixturesDirectory.appendingPathComponent("state-with-figures.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("fixtures not present") }
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var data = try XCTUnwrap(root["data"] as? [String: Any])
+        let decode: ([String: Any]) throws -> ExchangeState = { try JSONDecoder().decode(ExchangeState.self, from: JSONSerialization.data(withJSONObject: $0)) }
+        XCTAssertEqual(try decode(data).marginSummary.initialMarginUsed, "30.54")
+        var positions = try XCTUnwrap(data["positions"] as? [[String: Any]])
+        positions[0]["marginMode"] = "isolated"
+        data["positions"] = positions
+        let isolated = try decode(data)
+        XCTAssertEqual(isolated.marginSummary.initialMarginUsed, "")
+        XCTAssertEqual(isolated.marginSummary.maintenanceMarginRequired, "")
+        XCTAssertEqual(isolated.marginSummary.equity, "60")
+        XCTAssertEqual(isolated.marginSummary.maintenanceBuffer, "45")
+        data.removeValue(forKey: "stateSource")
+        XCTAssertEqual(try decode(data).marginSummary.initialMarginUsed, "30.54")
+        _ = root; url = url.deletingLastPathComponent(); root = [:]
+    }
+
     func testTheEstimateIsAbsentWithoutItsInputsAndOnHyperliquid() throws {
         let bare = try Self.data("state", as: ExchangeState.self)
         XCTAssertNil(bare.withLiquidationEstimates(markets: Self.markets, mids: ["gll:4294967297": "61000"]).positions.first?.liquidationPrice)
