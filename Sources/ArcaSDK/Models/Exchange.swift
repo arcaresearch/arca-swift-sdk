@@ -210,6 +210,12 @@ public struct SimOrder: Codable, Sendable {
     /// on the account outside Arca (the owner's own key or another app's),
     /// `false` for one Arca placed. `nil` on every other venue.
     public var placedOutsideArca: Bool? = nil
+    /// An ATLAS order's own words from the venue, present only when `status`
+    /// or `timeInForce` (always one of the shared values) is not their exact
+    /// equivalent: `accepted` is `.pending`, `expired` `.cancelled`,
+    /// `rejected` `.failed`, a post-only order `.alo`. `nil` on every other venue.
+    public var venueStatus: String? = nil
+    public var venueTimeInForce: String? = nil
 }
 
 public extension SimOrder {

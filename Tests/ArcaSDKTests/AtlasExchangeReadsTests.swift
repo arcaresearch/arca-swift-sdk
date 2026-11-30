@@ -47,6 +47,14 @@ final class AtlasExchangeReadsTests: XCTestCase {
     func testOrdersSayWhetherTheyWerePlacedOutsideArca() throws {
         let orders = try Self.data("orders", as: OrderListResponse.self).orders
         XCTAssertEqual(orders.map(\.placedOutsideArca), [false, true])
+        XCTAssertEqual(orders.map(\.status), [.open, .pending])
+        XCTAssertEqual(orders.map(\.timeInForce), [.gtc, .alo])
+        XCTAssertEqual(orders.map(\.orderType), [.limit, .limit])
+        XCTAssertEqual(orders.map(\.side), [.buy, .sell])
+        XCTAssertEqual(orders.map(\.venueStatus), [nil, "accepted"])
+        XCTAssertNotNil(orders[1].venueTimeInForce)
+        let state = try Self.data("state", as: ExchangeState.self)
+        XCTAssertEqual(state.openOrders.map(\.venueStatus), [nil, "accepted"])
         let positions = try Self.data("positions", as: PositionListResponse.self).positions
         XCTAssertEqual(positions.first?.entryPrice, "59000")
     }
