@@ -247,6 +247,10 @@ private func atlasDeadlineNotPassed(_ deadline: String, at now: Date) -> Bool {
 /// The server-composed wallet total in micro-USD, counting USDC and USDT at par. Availability remains per side; respect complete, current and staleAt.
 public struct WalletUSDTotals: Codable, Equatable, Sendable {
     public let currency: String
+    /// Coherent source-wallet contribution. When present, totalMicro includes
+    /// source + cash + moving + trading without changing Cash or availability.
+    /// Nil on older custody-scope totals, which exclude the source wallet.
+    public let sourceMicro: String?
     public let cashMicro: String
     public let movingMicro: String
     public let tradingMicro: String

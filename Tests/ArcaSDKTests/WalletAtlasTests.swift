@@ -46,8 +46,19 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertEqual(got.cashBalances?.first?.arcaPath, "/cash")
         XCTAssertEqual(got.usdTotals?.totalMicro, "271500000")
         XCTAssertEqual(got.usdTotals?.current, false)
+        XCTAssertNil(got.usdTotals?.sourceMicro)
         XCTAssertEqual(got.totals, base.totals)
         XCTAssertNil(base.usdTotals)
+
+        wire["usdTotals"] = try JSONSerialization.jsonObject(with: Data(#"{"currency":"USD","sourceMicro":"7000000","cashMicro":"225000000","movingMicro":"5000000","tradingMicro":"41500000","totalMicro":"278500000","complete":true,"current":false,"staleAt":"2026-11-29T20:16:03.123000Z"}"#.utf8))
+        let whole = try JSONDecoder().decode(WalletSnapshot.self, from: JSONSerialization.data(withJSONObject: wire))
+        XCTAssertEqual(whole.usdTotals?.sourceMicro, "7000000")
+        XCTAssertEqual(whole.usdTotals?.totalMicro, "278500000")
+        XCTAssertEqual(whole.usdTotals?.cashMicro, got.usdTotals?.cashMicro)
+        XCTAssertEqual(whole.cash, got.cash)
+        XCTAssertEqual(whole.totals, got.totals)
+        let roundTrip = try JSONDecoder().decode(WalletSnapshot.self, from: JSONEncoder().encode(whole))
+        XCTAssertEqual(roundTrip.usdTotals?.sourceMicro, "7000000")
     }
 
     func testSnapshotWithoutTheZeroSideDecodesAsBefore() throws {

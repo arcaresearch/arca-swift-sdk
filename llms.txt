@@ -383,3 +383,14 @@ required. Trading-to-trading retains its native-perps route.
 ## Cash counterparty ownership
 
 A Cash endpoint belongs to this wallet only when every supplied boundaryId, arcaId and arcaPath matches its boundaryId/cashTarget. A different Cash identity is an external counterparty: a person send stays outgoing on the source and total, never arriving in the sender's Cash. An unqualified kind=cash remains the local-prediction sentinel.
+
+## Combined ATLAS wallet USD totals (requires matching backend deployment)
+
+`WalletSnapshot.usdTotals` is optional and server-composed in micro-USD, counting
+USDC and USDT at par. Its optional `sourceMicro: String?` carries a nonnegative
+source-wallet contribution proven by the same accounting revision. When present,
+the complete whole-wallet `totalMicro` is sourceMicro + cashMicro + movingMicro +
+tradingMicro. Cash and spending availability stay unchanged and per side. Nil
+sourceMicro identifies older custody-and-trading totals, which must not be
+presented as a complete whole-wallet total. Do not add a source reading locally.
+Respect complete, current and staleAt; retain stale figures as stale.
