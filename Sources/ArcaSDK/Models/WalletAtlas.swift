@@ -8,9 +8,8 @@ import Foundation
 // a snapshot without them decodes exactly as before, and every field below
 // decodes with a default when absent.
 //
-// USDC and USDT are two currencies. The SDK never adds the two Cash balances
-// and offers nothing that does; a client that shows one Cash adds the two
-// `amountMicro` figures itself, for display, and keeps the two parts visible.
+// Cash balances retain their currencies. Use the optional server-composed
+// usdTotals for a combined USD display; available money remains per side.
 //
 // Staleness: a Zero-side figure is only as fresh as Arca's last read of the
 // venue, and no new snapshot is pushed when a reading only ages. A figure is
@@ -36,6 +35,8 @@ public struct WalletCashBalance: Codable, Equatable, Sendable {
     public let currency: String
     public let venue: String?
     public let address: String?
+    public let arcaId: String?
+    public let arcaPath: String?
     /// The ATLAS wallet's state, on the zero side only.
     public let state: String?
     /// Micro-units of `currency`, as an integer string.
@@ -52,7 +53,7 @@ public struct WalletCashBalance: Codable, Equatable, Sendable {
     public var typedSide: WalletCashSide? { WalletCashSide(rawValue: side) }
 
     private enum CodingKeys: String, CodingKey {
-        case side, currency, venue, address, state, amountMicro, availableMicro, asOf, readAt, staleAt, current
+        case side, currency, venue, address, arcaId, arcaPath, state, amountMicro, availableMicro, asOf, readAt, staleAt, current
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,6 +62,8 @@ public struct WalletCashBalance: Codable, Equatable, Sendable {
         currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? ""
         venue = try c.decodeIfPresent(String.self, forKey: .venue)
         address = try c.decodeIfPresent(String.self, forKey: .address)
+        arcaId = try c.decodeIfPresent(String.self, forKey: .arcaId)
+        arcaPath = try c.decodeIfPresent(String.self, forKey: .arcaPath)
         state = try c.decodeIfPresent(String.self, forKey: .state)
         amountMicro = try c.decodeIfPresent(String.self, forKey: .amountMicro) ?? "0"
         availableMicro = try c.decodeIfPresent(String.self, forKey: .availableMicro) ?? "0"
@@ -239,4 +242,16 @@ private func atlasDeadlineNotPassed(_ deadline: String, at now: Date) -> Bool {
     }
     guard let parsed else { return false }
     return now < parsed
+}
+
+/// The server-composed wallet total in micro-USD, counting USDC and USDT at par. Availability remains per side; respect complete, current and staleAt.
+public struct WalletUSDTotals: Codable, Equatable, Sendable {
+    public let currency: String
+    public let cashMicro: String
+    public let movingMicro: String
+    public let tradingMicro: String
+    public let totalMicro: String
+    public let complete: Bool
+    public let current: Bool
+    public let staleAt: String
 }

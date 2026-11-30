@@ -36,6 +36,20 @@ final class WalletAtlasTests: XCTestCase {
         return try XCTUnwrap(formatter.date(from: raw), raw)
     }
 
+    func testSnapshotRetainsCombinedUSDTotals() throws {
+        let base = try Self.fixture("00-without-atlas")
+        var wire = try JSONSerialization.jsonObject(with: Self.data("00-without-atlas")) as! [String: Any]
+        wire["cashBalances"] = [["side": "zero", "arcaId": "obj_cash", "arcaPath": "/cash"]]
+        wire["usdTotals"] = try JSONSerialization.jsonObject(with: Data(#"{"currency":"USD","cashMicro":"225000000","movingMicro":"5000000","tradingMicro":"41500000","totalMicro":"271500000","complete":true,"current":false,"staleAt":"2026-11-29T20:16:03.123000Z"}"#.utf8))
+        let got = try JSONDecoder().decode(WalletSnapshot.self, from: JSONSerialization.data(withJSONObject: wire))
+        XCTAssertEqual(got.cashBalances?.first?.arcaId, "obj_cash")
+        XCTAssertEqual(got.cashBalances?.first?.arcaPath, "/cash")
+        XCTAssertEqual(got.usdTotals?.totalMicro, "271500000")
+        XCTAssertEqual(got.usdTotals?.current, false)
+        XCTAssertEqual(got.totals, base.totals)
+        XCTAssertNil(base.usdTotals)
+    }
+
     func testSnapshotWithoutTheZeroSideDecodesAsBefore() throws {
         let without = try Self.fixture("00-without-atlas")
         XCTAssertNil(without.cashBalances)

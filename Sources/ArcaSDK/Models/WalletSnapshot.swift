@@ -758,12 +758,14 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
     /// Both Cash balances with their currencies, the HyperEVM one (USDC)
     /// first and the Zero-side one (USDT) second. Nil for an owner with no
     /// ATLAS wallet, which is every owner until ATLAS is available. The SDK
-    /// never adds the two (WalletAtlas.swift).
+    /// exposes the combined USD figure separately in `usdTotals`.
     public let cashBalances: [WalletCashBalance]?
     /// The Zero side: the owner's ATLAS wallet and its trading accounts. Nil
     /// with `cashBalances`. No USDT figure is ever part of `totals` or
     /// `accounting`.
     public let atlas: WalletAtlas?
+    /// The server-composed wallet total in micro-USD, counting USDC and USDT at par. Availability remains per side; respect complete, current and staleAt.
+    public let usdTotals: WalletUSDTotals?
     public let accounts: [WalletTradingAccount]
     public let moving: [WalletMoving]
     public let operations: [WalletFundingOperation]
@@ -774,7 +776,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
     public let composedAt: String
 
     private enum CodingKeys: String, CodingKey {
-        case schema, realmId, ownerAddress, arcaPath, boundaryId, cash, cashTarget, cashAccount, cashBalances, atlas, accounts, moving
+        case schema, realmId, ownerAddress, arcaPath, boundaryId, cash, cashTarget, cashAccount, cashBalances, atlas, usdTotals, accounts, moving
         case operations, totals, accounting, attention, watermark, composedAt
     }
 
@@ -783,7 +785,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
                 accounts: [WalletTradingAccount], moving: [WalletMoving], operations: [WalletFundingOperation],
                 totals: WalletTotals, accounting: WalletAccounting? = nil, attention: [String] = [],
                 watermark: WalletSnapshotWatermark, composedAt: String = "",
-                cashBalances: [WalletCashBalance]? = nil, atlas: WalletAtlas? = nil) {
+                cashBalances: [WalletCashBalance]? = nil, atlas: WalletAtlas? = nil, usdTotals: WalletUSDTotals? = nil) {
         self.schema = schema
         self.realmId = realmId
         self.ownerAddress = ownerAddress
@@ -794,6 +796,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
         self.cashAccount = cashAccount
         self.cashBalances = cashBalances
         self.atlas = atlas
+        self.usdTotals = usdTotals
         self.accounts = accounts
         self.moving = moving
         self.operations = operations
@@ -816,6 +819,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
         cashAccount = try c.decodeIfPresent(WalletCashAccount.self, forKey: .cashAccount)
         cashBalances = try c.decodeIfPresent([WalletCashBalance].self, forKey: .cashBalances)
         atlas = try c.decodeIfPresent(WalletAtlas.self, forKey: .atlas)
+        usdTotals = try c.decodeIfPresent(WalletUSDTotals.self, forKey: .usdTotals)
         accounts = try c.decodeIfPresent([WalletTradingAccount].self, forKey: .accounts) ?? []
         moving = try c.decodeIfPresent([WalletMoving].self, forKey: .moving) ?? []
         operations = try c.decodeIfPresent([WalletFundingOperation].self, forKey: .operations) ?? []
