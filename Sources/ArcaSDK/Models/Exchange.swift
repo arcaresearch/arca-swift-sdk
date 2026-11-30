@@ -912,6 +912,16 @@ public struct Market: Codable, Sendable {
     public let marginTableId: Int?
     /// Candle history availability. Present when history bounds are known.
     public let candleHistory: CandleHistoryBounds?
+    /// The venue's own order and margin rules, on an ATLAS market only:
+    /// `tickSize` and `minOrderSize` as decimals, `marginTiers` (progressive
+    /// initial and maintenance rates by notional) and `takerFeeRate`, the
+    /// highest taker rate as a fraction, which an isolated position's fee
+    /// reserve uses. Nil on a Hyperliquid market, whose margin table is
+    /// `marginTableId`.
+    public var tickSize: String? = nil
+    public var minOrderSize: String? = nil
+    public var marginTiers: [MaintenanceMarginTier]? = nil
+    public var takerFeeRate: String? = nil
 }
 
 public struct SimMetaResponse: Codable, Sendable {

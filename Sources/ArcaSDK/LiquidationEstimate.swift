@@ -4,16 +4,19 @@ import Foundation
 // Liquidation price"). Mirrors the Go, TypeScript and Kotlin SDKs; the shared
 // vectors are sdk/testdata/liquidation-estimate/vectors.json.
 
-/// One slice of a market's progressive maintenance margin: notional up to
-/// `notionalCapUsd` (nil for the last, unbounded tier) is charged `mmrBps`
-/// basis points. A position whose notional crosses a cap pays each slice at
-/// its own rate.
+/// One slice of a market's progressive margin, as `Market.marginTiers`
+/// carries it for an ATLAS market: notional up to `notionalCapUsd` whole USD
+/// (nil on the last, unbounded tier) is charged `mmrBps` basis points of
+/// maintenance margin and `imrBps` of initial margin. A position whose
+/// notional crosses a cap pays each slice at its own rate.
 public struct MaintenanceMarginTier: Codable, Equatable, Sendable {
-    public let notionalCapUsd: String?
+    public let notionalCapUsd: Int64?
+    public let imrBps: Int?
     public let mmrBps: Int
 
-    public init(notionalCapUsd: String?, mmrBps: Int) {
+    public init(notionalCapUsd: Int64?, imrBps: Int? = nil, mmrBps: Int) {
         self.notionalCapUsd = notionalCapUsd
+        self.imrBps = imrBps
         self.mmrBps = mmrBps
     }
 }
@@ -71,8 +74,8 @@ public func estimateLiquidationPrice(_ input: LiquidationEstimateInput) -> Doubl
         guard t.mmrBps >= 0 else { return nil }
         var cap: Double?
         if let raw = t.notionalCapUsd {
-            guard let c = num(raw), c > 0 else { return nil }
-            cap = c
+            guard raw > 0 else { return nil }
+            cap = Double(raw)
         }
         tiers.append((cap, Double(t.mmrBps) / 10000))
     }
