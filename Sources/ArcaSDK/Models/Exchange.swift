@@ -2,6 +2,10 @@ import Foundation
 
 // MARK: - Exchange State
 
+/// The venue account. For an ATLAS trading account (`ExchangeState.stateSource
+/// == "atlas_records"`) Arca has no record of a name or of venue timestamps,
+/// and before the venue confirms the account it has no id either: each of
+/// those decodes as an empty string rather than failing the read.
 public struct SimAccount: Codable, Sendable {
     public let id: SimAccountID
     public let realmId: RealmID
@@ -10,6 +14,23 @@ public struct SimAccount: Codable, Sendable {
     public let updatedAt: String
 }
 
+extension SimAccount {
+    private enum CodingKeys: String, CodingKey { case id, realmId, name, createdAt, updatedAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(SimAccountID.self, forKey: .id) ?? SimAccountID("")
+        realmId = try c.decodeIfPresent(RealmID.self, forKey: .realmId) ?? RealmID("")
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+/// The account's margin and equity. For an ATLAS trading account Arca serves
+/// only what its records give (`equity`, `availableToWithdraw`, `totalRawUsd`,
+/// as of `ExchangeState.observedAt`); a figure it has no record of decodes as
+/// an empty string, which means unknown, never zero.
 public struct SimMarginSummary: Codable, Sendable {
     public let equity: String
     public let initialMarginUsed: String
@@ -18,6 +39,26 @@ public struct SimMarginSummary: Codable, Sendable {
     public let totalNtlPos: String
     public let totalUnrealizedPnl: String
     public let totalRawUsd: String?
+}
+
+extension SimMarginSummary {
+    private enum CodingKeys: String, CodingKey {
+        case equity, initialMarginUsed, maintenanceMarginRequired, availableToWithdraw, totalNtlPos, totalUnrealizedPnl, totalRawUsd
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        equity = try c.decodeIfPresent(String.self, forKey: .equity) ?? ""
+        initialMarginUsed = try c.decodeIfPresent(String.self, forKey: .initialMarginUsed) ?? ""
+        maintenanceMarginRequired = try c.decodeIfPresent(String.self, forKey: .maintenanceMarginRequired) ?? ""
+        availableToWithdraw = try c.decodeIfPresent(String.self, forKey: .availableToWithdraw) ?? ""
+        totalNtlPos = try c.decodeIfPresent(String.self, forKey: .totalNtlPos) ?? ""
+        totalUnrealizedPnl = try c.decodeIfPresent(String.self, forKey: .totalUnrealizedPnl) ?? ""
+        totalRawUsd = try c.decodeIfPresent(String.self, forKey: .totalRawUsd)
+    }
+
+    /// Every figure unknown: an ATLAS account with no stored reading yet.
+    static let unknown = SimMarginSummary(equity: "", initialMarginUsed: "", maintenanceMarginRequired: "", availableToWithdraw: "", totalNtlPos: "", totalUnrealizedPnl: "", totalRawUsd: nil)
 }
 
 public struct SimPosition: Codable, Sendable {
@@ -89,9 +130,11 @@ extension SimPosition {
         self.market = try c.decode(String.self, forKey: .market)
         self.side = try c.decode(PositionSide.self, forKey: .side)
         self.size = try c.decode(String.self, forKey: .size)
-        self.entryPrice = try c.decode(String.self, forKey: .entryPrice)
+        // An ATLAS position with no booked entry price, and every ATLAS
+        // position's margin, are left out by the server: unknown, not zero.
+        self.entryPrice = try c.decodeIfPresent(String.self, forKey: .entryPrice) ?? ""
         self.leverage = try c.decode(Int.self, forKey: .leverage)
-        self.marginUsed = try c.decode(String.self, forKey: .marginUsed)
+        self.marginUsed = try c.decodeIfPresent(String.self, forKey: .marginUsed) ?? ""
         self.marginMode = try c.decodeIfPresent(MarginMode.self, forKey: .marginMode) ?? .cross
         self.isolatedMargin = try c.decodeIfPresent(String.self, forKey: .isolatedMargin)
         self.unsettledFundingUsd = try c.decodeIfPresent(String.self, forKey: .unsettledFundingUsd)
@@ -163,6 +206,10 @@ public struct SimOrder: Codable, Sendable {
     public let cancelReason: String?
     public let createdAt: String?
     public let updatedAt: String?
+    /// ATLAS trading accounts only, on `listOrders`: `true` for an order placed
+    /// on the account outside Arca (the owner's own key or another app's),
+    /// `false` for one Arca placed. `nil` on every other venue.
+    public var placedOutsideArca: Bool? = nil
 }
 
 public extension SimOrder {
@@ -331,7 +378,8 @@ public struct ExchangeState: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         account = try container.decode(SimAccount.self, forKey: .account)
-        marginSummary = try container.decode(SimMarginSummary.self, forKey: .marginSummary)
+        // An ATLAS account with no stored reading has no margin summary.
+        marginSummary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .marginSummary) ?? .unknown
         crossMarginSummary = try container.decodeIfPresent(SimMarginSummary.self, forKey: .crossMarginSummary)
         crossMaintenanceMarginUsed = try container.decodeIfPresent(String.self, forKey: .crossMaintenanceMarginUsed)
         positions = try container.decodeIfPresent([SimPosition].self, forKey: .positions) ?? []
@@ -1187,7 +1235,10 @@ extension SimPosition {
     /// Returns a copy with `unrealizedPnl`, `positionValue`, and `returnOnEquity`
     /// recomputed from the mid price for this position's coin.
     public func revalued(with mids: [String: String]) -> SimPosition {
-        guard let mid = mids[market], let markDec = Decimal(string: mid) else { return self }
+        // No booked entry price (an ATLAS position may lack one): P&L cannot
+        // be derived, so the position is left as served rather than valued
+        // against an entry of zero.
+        guard !entryPrice.isEmpty, let mid = mids[market], let markDec = Decimal(string: mid) else { return self }
         let sizeDec = Decimal(string: size) ?? 0
         let entryDec = Decimal(string: entryPrice) ?? 0
         let signedSize: Decimal = (side == .short) ? -sizeDec : sizeDec
@@ -1200,7 +1251,8 @@ extension SimPosition {
             side: side, size: size, entryPrice: entryPrice, leverage: leverage,
             marginUsed: marginUsed, marginMode: marginMode, isolatedMargin: isolatedMargin, unsettledFundingUsd: unsettledFundingUsd,
             liquidationPrice: liquidationPrice,
-            unrealizedPnl: "\(pnl)", returnOnEquity: "\(roe)",
+            // Unknown margin (an ATLAS position) leaves return on equity as served.
+            unrealizedPnl: "\(pnl)", returnOnEquity: marginUsed.isEmpty ? returnOnEquity : "\(roe)",
             positionValue: "\(posVal)", error: nil,
             cumulativeFunding: cumulativeFunding,
             cumulativeFee: cumulativeFee,
@@ -1242,8 +1294,12 @@ extension ExchangeState {
         // Server-authoritative pricing: trust server equity/uPnL verbatim.
         if pricingMode == .server || tradingAllocation != nil { return self }
         let newPositions = positions.map { $0.revalued(with: mids) }
-        let newSummary = marginSummary.revalued(positions: newPositions)
-        let newCross = crossMarginSummary?.revalued(positions: newPositions.filter { $0.marginMode == .cross })
+        // An ATLAS account's summary is Arca's stored reading with its margin
+        // figures unknown: re-marking would show all equity as withdrawable,
+        // so it is kept as served and only the positions are re-marked.
+        let atlas = stateSource == "atlas_records"
+        let newSummary = atlas ? marginSummary : marginSummary.revalued(positions: newPositions)
+        let newCross = atlas ? crossMarginSummary : crossMarginSummary?.revalued(positions: newPositions.filter { $0.marginMode == .cross })
         return ExchangeState(
             account: account, marginSummary: newSummary,
             crossMarginSummary: newCross,
