@@ -161,7 +161,10 @@ extension SimPosition {
         self.marginMode = try c.decodeIfPresent(MarginMode.self, forKey: .marginMode) ?? .cross
         self.isolatedMargin = try c.decodeIfPresent(String.self, forKey: .isolatedMargin)
         self.unsettledFundingUsd = try c.decodeIfPresent(String.self, forKey: .unsettledFundingUsd)
+        // A zero or negative liquidation price (a venue can report one, e.g. a
+        // cross position next to an isolated one) is no price: absent.
         self.liquidationPrice = try c.decodeIfPresent(String.self, forKey: .liquidationPrice)
+            .flatMap { raw in Decimal(string: raw).map { $0 > 0 } == true ? raw : nil }
         self.unrealizedPnl = try c.decodeIfPresent(String.self, forKey: .unrealizedPnl)
         self.returnOnEquity = try c.decodeIfPresent(String.self, forKey: .returnOnEquity)
         self.positionValue = try c.decodeIfPresent(String.self, forKey: .positionValue)
