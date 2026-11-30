@@ -8,10 +8,12 @@ final class CrossingRouteListTests: XCTestCase {
         let old = #"{"route":"cash_to_cash","direction":"out_of_atlas","from":"zero","to":"hyperevm","allowed":false,"requiresSetup":false,"typicalSeconds":90}"#
         let row = try JSONDecoder().decode(WalletCashRoutePreview.self, from: Data(old.utf8))
         XCTAssertEqual([row.reason, row.minimumRaw, row.maxRaw, row.limitedBy, row.currencyIn, row.routeMaxRaw], ["", "", "", "", "", ""])
-        let current = #"{"route":"cash_to_cash","direction":"into_atlas","from":"hyperevm","to":"zero","currencyIn":"USDC","currencyOut":"USDT","allowed":false,"reason":"route_disabled","requiresSetup":true,"minimumRaw":"","maxRaw":"","limitedBy":"","routeMaxRaw":"","routeMaxReadAt":"","routeMaxStaleAt":"","typicalSeconds":120}"#
+        let current = #"{"route":"cash_to_cash","direction":"into_atlas","from":"hyperevm","to":"zero","currencyIn":"USDC","currencyOut":"USDT","allowed":false,"reason":"route_disabled","requiresSetup":true,"minimumRaw":"","maxRaw":"","limitedBy":"","routeMaxRaw":"","routeMaxReadAt":"","routeMaxStaleAt":"","typicalSeconds":150,"maxSeconds":2400}"#
         let disabled = try JSONDecoder().decode(WalletCashRoutePreview.self, from: Data(current.utf8))
         XCTAssertEqual(disabled.reason, "route_disabled")
-        XCTAssertEqual(disabled.typicalSeconds, 120)
+        XCTAssertEqual(disabled.typicalSeconds, 150)
+        XCTAssertEqual(disabled.maxSeconds, 2400)
+        XCTAssertEqual(row.maxSeconds, 0, "an older server's row: unknown")
         let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(row)) as? [String: Any])
         XCTAssertEqual(encoded["limitedBy"] as? String, "")
     }

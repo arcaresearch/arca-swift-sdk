@@ -551,8 +551,11 @@ public struct WalletMoney: Equatable, Sendable {
         // then `in_transit` toward its destination until the ledger shows
         // both ends. Only with `usdTotals`, when ATLAS Cash and accounts are figures.
         if snapshot.usdTotals != nil {
+            // An operation with moving rows (a crossing) is drawn from them alone.
+            let inMoving = Set(snapshot.moving.map(\.operationId))
             for op in snapshot.atlasOperations ?? [] {
-                guard op.status == "pending", let move = op.move, let atlas = move.atlas, !move.amountRaw.isEmpty else { continue }
+                guard op.status == "pending", let move = op.move, let atlas = move.atlas, !move.amountRaw.isEmpty,
+                      !inMoving.contains(op.operationId) else { continue }
                 let stage: MoneyLegStage = (atlas.bookedAt ?? "").isEmpty ? .reserved : .inTransit
                 let fromParty = atlasCounterparty(atlas.from, snapshot: snapshot)
                 let toParty = atlasCounterparty(atlas.to, snapshot: snapshot)

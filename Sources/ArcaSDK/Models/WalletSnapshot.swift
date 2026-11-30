@@ -1004,20 +1004,25 @@ public struct WalletCashRoutePreview: Codable, Equatable, Sendable {
     public let routeMaxReadAt: String
     public let routeMaxStaleAt: String
     public let typicalSeconds: Int64
+    /// The time within which a crossing that is not refused arrives;
+    /// `typicalSeconds` is how long one usually takes. Neither is a promise
+    /// nor the into-ATLAS deadline. 0 means unknown (an older server).
+    public let maxSeconds: Int64
 
     public init(route: String = "cash_to_cash", direction: String, from: String, to: String, currencyIn: String, currencyOut: String,
                 allowed: Bool, reason: String = "", requiresSetup: Bool = false, minimumRaw: String = "", maxRaw: String = "",
-                limitedBy: String = "", routeMaxRaw: String = "", routeMaxReadAt: String = "", routeMaxStaleAt: String = "", typicalSeconds: Int64 = 0) {
+                limitedBy: String = "", routeMaxRaw: String = "", routeMaxReadAt: String = "", routeMaxStaleAt: String = "", typicalSeconds: Int64 = 0, maxSeconds: Int64 = 0) {
         self.route = route; self.direction = direction; self.from = from; self.to = to
         self.currencyIn = currencyIn; self.currencyOut = currencyOut; self.allowed = allowed; self.reason = reason
         self.requiresSetup = requiresSetup; self.minimumRaw = minimumRaw; self.maxRaw = maxRaw; self.limitedBy = limitedBy
         self.routeMaxRaw = routeMaxRaw; self.routeMaxReadAt = routeMaxReadAt; self.routeMaxStaleAt = routeMaxStaleAt
         self.typicalSeconds = typicalSeconds
+        self.maxSeconds = maxSeconds
     }
 
     private enum CodingKeys: String, CodingKey {
         case route, direction, from, to, currencyIn, currencyOut, allowed, reason, requiresSetup, minimumRaw, maxRaw, limitedBy
-        case routeMaxRaw, routeMaxReadAt, routeMaxStaleAt, typicalSeconds
+        case routeMaxRaw, routeMaxReadAt, routeMaxStaleAt, typicalSeconds, maxSeconds
     }
 
     public init(from decoder: Decoder) throws {
@@ -1031,5 +1036,6 @@ public struct WalletCashRoutePreview: Codable, Equatable, Sendable {
         minimumRaw = try string(.minimumRaw); maxRaw = try string(.maxRaw); limitedBy = try string(.limitedBy)
         routeMaxRaw = try string(.routeMaxRaw); routeMaxReadAt = try string(.routeMaxReadAt); routeMaxStaleAt = try string(.routeMaxStaleAt)
         typicalSeconds = try c.decodeIfPresent(Int64.self, forKey: .typicalSeconds) ?? 0
+        maxSeconds = try c.decodeIfPresent(Int64.self, forKey: .maxSeconds) ?? 0
     }
 }
