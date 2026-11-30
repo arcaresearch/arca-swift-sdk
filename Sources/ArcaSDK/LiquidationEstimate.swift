@@ -132,3 +132,109 @@ public func estimateLiquidationPrice(_ input: LiquidationEstimateInput) -> Doubl
     let slope = buffer(a + 1) - buffer(a)
     return slope < 0 ? a - buffer(a) / slope : nil
 }
+
+/// The maintenance margin of a notional over the tiers, each slice at its own
+/// rate; nil for unusable tiers.
+func progressiveMaintenance(_ tiers: [MaintenanceMarginTier]?, notional: Double) -> Double? {
+    guard let tiers, !tiers.isEmpty else { return nil }
+    let sorted = tiers.sorted { a, b in
+        switch (a.notionalCapUsd, b.notionalCapUsd) {
+        case let (x?, y?): return x < y
+        case (.some, nil): return true
+        default: return false
+        }
+    }
+    var total = 0.0, lower = 0.0
+    for t in sorted {
+        if t.mmrBps < 0 { return nil }
+        if let cap = t.notionalCapUsd, cap <= 0 { return nil }
+        let cap = t.notionalCapUsd.map(Double.init)
+        let hi = cap.map { min(notional, $0) } ?? notional
+        if hi > lower { total += (hi - lower) * Double(t.mmrBps) / 10000 }
+        guard let c = cap, notional > c else { break }
+        lower = c
+    }
+    return total
+}
+
+extension SimPosition {
+    /// A copy with `liquidationPrice` replaced.
+    func with(liquidationPrice: String?) -> SimPosition {
+        SimPosition(
+            id: id, accountId: accountId, realmId: realmId, market: market,
+            side: side, size: size, entryPrice: entryPrice, leverage: leverage,
+            marginUsed: marginUsed, marginMode: marginMode, isolatedMargin: isolatedMargin, unsettledFundingUsd: unsettledFundingUsd,
+            liquidationPrice: liquidationPrice,
+            unrealizedPnl: unrealizedPnl, returnOnEquity: returnOnEquity,
+            positionValue: positionValue, error: error,
+            cumulativeFunding: cumulativeFunding,
+            cumulativeFee: cumulativeFee,
+            cumulativeExchangeFee: cumulativeExchangeFee,
+            cumulativePlatformFee: cumulativePlatformFee,
+            cumulativeBuilderFee: cumulativeBuilderFee,
+            createdAt: createdAt, updatedAt: updatedAt)
+    }
+}
+
+extension ExchangeState {
+    /// Each position's `liquidationPrice` on an ATLAS account (`stateSource ==
+    /// "atlas_records"`), estimated with ``estimateLiquidationPrice(_:)`` at the
+    /// current marks so it moves with the price: `mids`, else the reading's own
+    /// mark (entry plus open P&L over size). `markets` is market metadata by
+    /// canonical id (`marginTiers`, `takerFeeRate`).
+    ///
+    /// A cross position needs `marginSummary.crossUsdtQuantity` (served only
+    /// when the venue's own figures confirm the arithmetic) and the mark,
+    /// entry, size and tiers of every cross position, since the buffer is the
+    /// whole cross book's. An isolated position needs its `isolatedMargin`,
+    /// entry, tiers and the market's `takerFeeRate`. Where an input is missing
+    /// the position keeps what Arca served; where the inputs are complete and
+    /// no mark liquidates it, the field is cleared. Any other account is
+    /// returned unchanged. ``Arca/watchExchangeState(objectId:exchange:)``
+    /// applies it for you.
+    public func withLiquidationEstimates(markets: [String: Market], mids: [String: String] = [:]) -> ExchangeState {
+        guard stateSource == "atlas_records", !positions.isEmpty else { return self }
+        struct Leg { var size = 0.0, entry = 0.0, mark = 0.0, signed = 0.0; var tiers: [MaintenanceMarginTier]?; var ok = false }
+        let legs: [Leg] = positions.map { p in
+            var l = Leg()
+            let size = Double(p.size), entry = Double(p.entryPrice)
+            var mark = mids[p.market].flatMap(Double.init)
+            if mark == nil || mark! <= 0, let pnl = p.unrealizedPnl.flatMap(Double.init), let s = size, let e = entry, s > 0 {
+                mark = e + pnl / (p.side == .short ? -s : s)
+            }
+            l.tiers = markets[p.market]?.marginTiers
+            if let s = size, let e = entry, let m = mark, s > 0, m > 0, let t = l.tiers, !t.isEmpty {
+                l.size = s; l.entry = e; l.mark = m; l.signed = p.side == .short ? -s : s; l.ok = true
+            }
+            return l
+        }
+        var crossBuffer = marginSummary.crossUsdtQuantity.flatMap(Double.init)
+        if crossBuffer != nil {
+            for (i, p) in positions.enumerated() where p.marginMode != .isolated {
+                guard legs[i].ok, let mm = progressiveMaintenance(legs[i].tiers, notional: legs[i].size * legs[i].mark) else { crossBuffer = nil; break }
+                crossBuffer! += legs[i].signed * (legs[i].mark - legs[i].entry) - mm
+            }
+        }
+        let next: [SimPosition] = positions.enumerated().map { i, p in
+            let l = legs[i]
+            guard l.ok, let tiers = l.tiers else { return p }
+            var input = LiquidationEstimateInput(side: p.side, marginMode: "cross", size: p.size, mark: String(l.mark), marginTiers: tiers)
+            if p.marginMode == .isolated {
+                guard let pool = p.isolatedMargin, let rate = markets[p.market]?.takerFeeRate else { return p }
+                input.marginMode = "isolated"; input.isolatedMargin = pool; input.entryPrice = p.entryPrice; input.feeReserveRate = rate
+            } else {
+                guard let buffer = crossBuffer else { return p }
+                input.crossBuffer = String(buffer)
+            }
+            let price = estimateLiquidationPrice(input)
+            return p.with(liquidationPrice: price.map { String(format: "%.8f", $0).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression) })
+        }
+        return ExchangeState(
+            account: account, marginSummary: marginSummary, crossMarginSummary: crossMarginSummary,
+            crossMaintenanceMarginUsed: crossMaintenanceMarginUsed, positions: next, openOrders: openOrders,
+            feeRates: feeRates, pendingIntents: pendingIntents, pricingMode: pricingMode,
+            collateralModel: collateralModel, tradingAllocation: tradingAllocation,
+            financialInputId: financialInputId, mirrorUnsettledFunding: mirrorUnsettledFunding, stateRefreshIntervalMs: stateRefreshIntervalMs,
+            accountingPending: accountingPending, observedAt: observedAt, stateSource: stateSource)
+    }
+}

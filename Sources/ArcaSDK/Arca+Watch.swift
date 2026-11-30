@@ -712,6 +712,13 @@ extension Arca {
         let visible = positionView(objectId: objectId)
         let structuralBox = SendableBox<ExchangeState?>(nil)
         let midsBox = SendableBox<[String: String]>([:])
+        // Market metadata for an ATLAS account's liquidation estimates, loaded
+        // once when the first ATLAS state is seen.
+        let marketsBox = SendableBox<[String: Market]?>(nil)
+        let estimates: @Sendable (ExchangeState, [String: String]) -> ExchangeState = { state, mids in
+            guard state.stateSource == "atlas_records", let markets = marketsBox.value else { return state }
+            return state.withLiquidationEstimates(markets: markets, mids: mids)
+        }
         let observationEpoch = SendableBox<UInt64>(0)
         let expiryTask = SendableBox<Task<Void, Never>?>(nil)
         let recoveryTask = SendableBox<Task<Void, Never>?>(nil)
@@ -775,7 +782,7 @@ extension Arca {
                 let revision = current
                 Task { await self.ws.updatePriceMarkets(priceInterest, markets: Set(structural.positions.map(\.market)), revision: revision) }
                 let currentMids = midsBox.value
-                let revalued = currentMids.isEmpty ? structural : structural.revalued(with: currentMids)
+                let revalued = estimates(currentMids.isEmpty ? structural : structural.revalued(with: currentMids), currentMids)
                 stateBox.update { $0 = revalued }
                 visible.observe(revalued)
                 streamState.update { $0 = .connected }
@@ -840,6 +847,22 @@ extension Arca {
             stateBox.update { $0 = initialState }
             visible.observe(initialState)
             streamState.update { $0 = .connected }
+        }
+        if initialState.stateSource == "atlas_records" {
+            // The tiers for an ATLAS account's liquidation estimates; the
+            // current state is re-emitted with them once they arrive.
+            Task { [weak self] in
+                guard let self, let meta = try? await self.getMarketMeta() else { return }
+                marketsBox.update { $0 = Dictionary(meta.universe.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first }) }
+                observationEpoch.update { _ in
+                    guard !stopped.value, let base = structuralBox.value else { return }
+                    let mids = midsBox.value
+                    let next = estimates(mids.isEmpty ? base : base.revalued(with: mids), mids)
+                    stateBox.update { $0 = next }
+                    visible.observe(next)
+                    continuationBox.value?.yield(next)
+                }
+            }
         }
 
         let statusStream = await ws.statusStream
@@ -915,7 +938,7 @@ extension Arca {
                         input = (epoch, base, midsBox.value)
                     }
                     guard let input else { continue }
-                    let revalued = input.state.revalued(with: input.mids)
+                    let revalued = estimates(input.state.revalued(with: input.mids), input.mids)
                     observationEpoch.update { epoch in
                         guard !stopped.value, !Task.isCancelled, epoch == input.epoch else { return }
                         stateBox.update { $0 = revalued }

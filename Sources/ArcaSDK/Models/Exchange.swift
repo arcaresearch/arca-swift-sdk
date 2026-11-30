@@ -39,11 +39,21 @@ public struct SimMarginSummary: Codable, Sendable {
     public let totalNtlPos: String
     public let totalUnrealizedPnl: String
     public let totalRawUsd: String?
+    /// The account's distance to liquidation where the venue reports one
+    /// (ATLAS: the cross margin balance less cross maintenance margin). Nil on
+    /// Hyperliquid.
+    public var maintenanceBuffer: String? = nil
+    /// The cross book's USDT on an ATLAS account, served only when the venue's
+    /// own figures say the liquidation arithmetic holds (no haircut
+    /// collateral); without it there is no liquidation estimate. Nil on
+    /// Hyperliquid.
+    public var crossUsdtQuantity: String? = nil
 }
 
 extension SimMarginSummary {
     private enum CodingKeys: String, CodingKey {
         case equity, initialMarginUsed, maintenanceMarginRequired, availableToWithdraw, totalNtlPos, totalUnrealizedPnl, totalRawUsd
+        case maintenanceBuffer, crossUsdtQuantity
     }
 
     public init(from decoder: Decoder) throws {
@@ -55,6 +65,8 @@ extension SimMarginSummary {
         totalNtlPos = try c.decodeIfPresent(String.self, forKey: .totalNtlPos) ?? ""
         totalUnrealizedPnl = try c.decodeIfPresent(String.self, forKey: .totalUnrealizedPnl) ?? ""
         totalRawUsd = try c.decodeIfPresent(String.self, forKey: .totalRawUsd)
+        maintenanceBuffer = try c.decodeIfPresent(String.self, forKey: .maintenanceBuffer)
+        crossUsdtQuantity = try c.decodeIfPresent(String.self, forKey: .crossUsdtQuantity)
     }
 
     /// Every figure unknown: an ATLAS account with no stored reading yet.
@@ -1280,6 +1292,31 @@ extension SimPosition {
 }
 
 extension SimMarginSummary {
+    /// An ATLAS summary between readings: what moves with the mark (total open
+    /// P&L, open notional, and equity as the account's USDT plus open P&L) is
+    /// re-marked from the positions; the venue's figures (margins, buffer,
+    /// cross USDT, withdrawable) stay as served. A total needs every position's
+    /// figure, else the served one is kept.
+    func remarkedForAtlas(positions: [SimPosition]) -> SimMarginSummary {
+        guard !positions.isEmpty else { return self }
+        func sum(_ value: (SimPosition) -> String?) -> Decimal? {
+            var total = Decimal(0)
+            for p in positions {
+                guard let raw = value(p), let d = Decimal(string: raw) else { return nil }
+                total += d
+            }
+            return total
+        }
+        let pnl = sum(\.unrealizedPnl), notional = sum(\.positionValue)
+        var equityOut = equity
+        if let pnl, let raw = totalRawUsd.flatMap({ Decimal(string: $0) }) { equityOut = "\(raw + pnl)" }
+        return SimMarginSummary(
+            equity: equityOut, initialMarginUsed: initialMarginUsed, maintenanceMarginRequired: maintenanceMarginRequired,
+            availableToWithdraw: availableToWithdraw, totalNtlPos: notional.map { "\($0)" } ?? totalNtlPos,
+            totalUnrealizedPnl: pnl.map { "\($0)" } ?? totalUnrealizedPnl, totalRawUsd: totalRawUsd,
+            maintenanceBuffer: maintenanceBuffer, crossUsdtQuantity: crossUsdtQuantity)
+    }
+
     /// Returns a copy with `totalUnrealizedPnl`, `equity`, and `availableToWithdraw`
     /// recomputed from revalued positions.
     func revalued(positions: [SimPosition]) -> SimMarginSummary {
@@ -1314,7 +1351,7 @@ extension ExchangeState {
         // figures unknown: re-marking would show all equity as withdrawable,
         // so it is kept as served and only the positions are re-marked.
         let atlas = stateSource == "atlas_records"
-        let newSummary = atlas ? marginSummary : marginSummary.revalued(positions: newPositions)
+        let newSummary = atlas ? marginSummary.remarkedForAtlas(positions: newPositions) : marginSummary.revalued(positions: newPositions)
         let newCross = atlas ? crossMarginSummary : crossMarginSummary?.revalued(positions: newPositions.filter { $0.marginMode == .cross })
         return ExchangeState(
             account: account, marginSummary: newSummary,

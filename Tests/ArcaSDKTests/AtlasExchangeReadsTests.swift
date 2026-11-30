@@ -59,15 +59,53 @@ final class AtlasExchangeReadsTests: XCTestCase {
         XCTAssertEqual(positions.first?.entryPrice, "59000")
     }
 
-    /// Re-marking keeps the served summary: its margin figures are unknown,
-    /// and recomputing would show all equity as withdrawable.
-    func testRevaluationKeepsTheServedSummary() throws {
-        let state = try Self.data("state", as: ExchangeState.self)
+    /// Re-marking moves what moves with the mark (total P&L, notional,
+    /// equity) and keeps the venue's figures (margins, buffer, cross USDT,
+    /// withdrawable) as served.
+    func testRevaluationRemarksTotalsAndKeepsTheVenueFigures() throws {
+        let state = try Self.data("state-with-figures", as: ExchangeState.self)
         let got = state.revalued(with: ["gll:4294967297": "61000"])
-        XCTAssertEqual(got.marginSummary.availableToWithdraw, "30")
-        XCTAssertEqual(got.marginSummary.equity, "41.5")
         XCTAssertEqual(got.positions.first.flatMap { Decimal(string: $0.unrealizedPnl ?? "") }, 40)
         XCTAssertNil(got.positions.first?.returnOnEquity)
+        XCTAssertEqual(Decimal(string: got.marginSummary.totalUnrealizedPnl), 40)
+        XCTAssertEqual(Decimal(string: got.marginSummary.equity), 80)
+        XCTAssertEqual(Decimal(string: got.marginSummary.totalNtlPos), 1220)
+        XCTAssertEqual(got.marginSummary.availableToWithdraw, "30")
+        XCTAssertEqual(got.marginSummary.initialMarginUsed, "30.54")
+        XCTAssertEqual(got.marginSummary.maintenanceMarginRequired, "15")
+        XCTAssertEqual(got.marginSummary.maintenanceBuffer, "45")
+        XCTAssertEqual(got.marginSummary.crossUsdtQuantity, "40")
+    }
+
+    private static let markets: [String: Market] = {
+        let json = #"[{"name":"gll:4294967297","symbol":"BTC","exchange":"gll","index":0,"szDecimals":5,"maxLeverage":40,"onlyIsolated":false,"takerFeeRate":"0.00045","marginTiers":[{"notionalCapUsd":5000000,"imrBps":250,"mmrBps":125},{"imrBps":500,"mmrBps":250}]}]"#
+        let list = try! JSONDecoder().decode([Market].self, from: Data(json.utf8))
+        return Dictionary(uniqueKeysWithValues: list.map { ($0.name, $0) })
+    }()
+
+    /// At the reading's own mark the SDK's buffer equals the venue's; the
+    /// estimate is Hyperliquid's one-tier formula there and moves with the mark.
+    func testTheLiquidationEstimateEqualsTheVenueBufferAndMovesWithTheMark() throws {
+        let state = try Self.data("state-with-figures", as: ExchangeState.self)
+        let p = try XCTUnwrap(state.positions.first)
+        let size = try XCTUnwrap(Double(p.size)), entry = try XCTUnwrap(Double(p.entryPrice)), pnl = try XCTUnwrap(p.unrealizedPnl.flatMap(Double.init))
+        let mark = entry + pnl / size
+        let buffer = try XCTUnwrap(Double(state.marginSummary.crossUsdtQuantity ?? "")) + size * (mark - entry) - size * mark * 0.0125
+        XCTAssertEqual(buffer, try XCTUnwrap(Double(state.marginSummary.maintenanceBuffer ?? "")), accuracy: 1e-9)
+        let atReading = state.withLiquidationEstimates(markets: Self.markets)
+        XCTAssertEqual(try XCTUnwrap(atReading.positions.first?.liquidationPrice.flatMap(Double.init)), 60000 - 45 / (0.02 * (1 - 0.0125)), accuracy: 1e-6)
+        let mids = ["gll:4294967297": "61000"]
+        let moved = state.revalued(with: mids).withLiquidationEstimates(markets: Self.markets, mids: mids)
+        let b61 = 40 + 0.02 * 2000 - 0.02 * 61000 * 0.0125
+        XCTAssertEqual(try XCTUnwrap(moved.positions.first?.liquidationPrice.flatMap(Double.init)), 61000 - b61 / (0.02 * (1 - 0.0125)), accuracy: 1e-6)
+        XCTAssertNil(state.positions.first?.liquidationPrice)
+    }
+
+    func testTheEstimateIsAbsentWithoutItsInputsAndOnHyperliquid() throws {
+        let bare = try Self.data("state", as: ExchangeState.self)
+        XCTAssertNil(bare.withLiquidationEstimates(markets: Self.markets, mids: ["gll:4294967297": "61000"]).positions.first?.liquidationPrice)
+        let state = try Self.data("state-with-figures", as: ExchangeState.self)
+        XCTAssertNil(state.withLiquidationEstimates(markets: [:]).positions.first?.liquidationPrice)
     }
 
     /// An order from another venue is unchanged: `placedOutsideArca` is nil.

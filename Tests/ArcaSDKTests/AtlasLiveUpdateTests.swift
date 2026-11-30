@@ -63,6 +63,8 @@ final class AtlasLiveUpdateTests: XCTestCase {
         let arca = try Arca(token: fakeJwt(), baseURL: URL(string: "http://localhost:19998")!, urlSessionConfiguration: config)
         let stream = try await arca.watchExchangeState(objectId: "obj_1")
         let updated = expectation(description: "push applied")
+        // An ATLAS account emits once more when its market tiers arrive.
+        updated.assertForOverFulfill = false
         let observer = stream.exchangeState.onChange { state in
             if state?.positions.first?.size == "0.03" || pushWithoutIntents { updated.fulfill() }
         }
@@ -99,6 +101,34 @@ final class AtlasLiveUpdateTests: XCTestCase {
         XCTAssertEqual(atlas.restReads, 2)
     }
 
+    /// The liquidation estimate reaches the app through the unchanged watcher:
+    /// the tiers load once for an ATLAS account and the state is re-emitted
+    /// with `liquidationPrice` filled.
+    func testTheWatcherFillsTheLiquidationEstimateForAnAtlasAccount() async throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        url.appendPathComponent("testdata/atlas-exchange-reads/state-with-figures.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("fixtures not present") }
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        LiveUpdateProtocol.reset(state: try XCTUnwrap(root["data"] as? [String: Any]))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LiveUpdateProtocol.self] + (config.protocolClasses ?? [])
+        let arca = try Arca(token: fakeJwt(), baseURL: URL(string: "http://localhost:19998")!, urlSessionConfiguration: config)
+        let stream = try await arca.watchExchangeState(objectId: "obj_1")
+        let filled = expectation(description: "estimate filled")
+        filled.assertForOverFulfill = false
+        let observer = stream.exchangeState.onChange { state in
+            if state?.positions.first?.liquidationPrice != nil { filled.fulfill() }
+        }
+        if stream.exchangeState.value?.positions.first?.liquidationPrice != nil { filled.fulfill() }
+        await fulfillment(of: [filled], timeout: 3.0)
+        let price = try XCTUnwrap(stream.exchangeState.value?.positions.first?.liquidationPrice.flatMap(Double.init))
+        XCTAssertEqual(price, 60000 - 45 / (0.02 * (1 - 0.0125)), accuracy: 1e-6)
+        stream.exchangeState.removeObserver(observer)
+        await stream.stop()
+        await arca.ws.disconnect()
+    }
+
     private func fakeJwt() -> String {
         func b64(_ s: String) -> String {
             Data(s.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
@@ -122,7 +152,7 @@ private final class LiveUpdateProtocol: URLProtocol {
     static var stateReads: Int { lock.lock(); defer { lock.unlock() }; return _reads }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "localhost" && (request.url?.path.hasPrefix("/api/v1/objects/") ?? false)
+        request.url?.host == "localhost" && ((request.url?.path.hasPrefix("/api/v1/objects/") ?? false) || request.url?.path == "/api/v1/exchange/market/meta")
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -138,6 +168,8 @@ private final class LiveUpdateProtocol: URLProtocol {
             "denomination":"USD","status":"active","metadata":null,"deletedAt":null,"systemOwned":false,
             "createdAt":"2026-11-30T09:00:00Z","updatedAt":"2026-11-30T09:00:00Z"},"operations":[],"events":[],"deltas":[],"balances":[]}}
             """#.utf8)
+        case "/api/v1/exchange/market/meta":
+            body = Data(#"{"success":true,"data":{"universe":[{"name":"gll:4294967297","symbol":"BTC","exchange":"gll","index":0,"szDecimals":5,"maxLeverage":40,"onlyIsolated":false,"takerFeeRate":"0.00045","marginTiers":[{"notionalCapUsd":5000000,"imrBps":250,"mmrBps":125},{"imrBps":500,"mmrBps":250}]}]}}"#.utf8)
         case "/api/v1/objects/obj_1/exchange/state":
             Self.lock.lock(); Self._reads += 1; body = Self._state; Self.lock.unlock()
         default:
