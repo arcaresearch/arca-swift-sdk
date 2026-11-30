@@ -79,6 +79,21 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertEqual(fixed.total.source, "usd_totals")
     }
 
+    /// Review finding 5 (2026-11-30): combined Cash took its figure from
+    /// `usdTotals` but its freshness and time from the HyperEVM Cash alone, so
+    /// a stale ATLAS part showed as current. Combined Cash is current only
+    /// while every part is, and as of its oldest part.
+    func testCombinedCashIsNotCurrentWhenTheAtlasPartIsStale() throws {
+        let stale = WalletMoney.compose(try Self.fixture("02-atlas-stale"))
+        XCTAssertFalse(stale.cash.current)
+        XCTAssertEqual(stale.cash.asOf, "2026-11-29T20:15:03.123000Z")
+        let current = WalletMoney.compose(try Self.fixture("01-atlas-current"))
+        XCTAssertTrue(current.cash.current)
+        XCTAssertEqual(current.cash.asOf, "2026-11-29T20:15:03.123000Z")
+        let without = WalletMoney.compose(try Self.fixture("00-without-atlas"))
+        XCTAssertEqual(without.cash.asOf, "2026-11-29T20:15:04.000000Z")
+    }
+
     func testAStaleReadingMakesTheFrameNotCurrent() throws {
         let money = WalletMoney.compose(try Self.fixture("02-atlas-stale"))
         XCTAssertEqual(money.total.settledMicro, "169130000")

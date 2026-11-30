@@ -316,7 +316,7 @@ public struct WalletMoney: Equatable, Sendable {
         var cash = MoneyFigure(kind: .cash, settledMicro: cashMicro,
                                availableMicro: snapshot.cash.balances.availableMicro,
                                arriving: legs.cash.arriving + cashLegs.arriving, departing: legs.cash.departing + cashLegs.departing,
-                               asOf: snapshot.cash.balances.asOf.time, current: snapshot.cash.walletState != WalletState.unavailable.rawValue,
+                               asOf: Self.combinedCashAsOf(snapshot), current: Self.combinedCashCurrent(snapshot),
                                source: "cash")
 
         // Accounts in the snapshot's order.
@@ -403,6 +403,31 @@ public struct WalletMoney: Equatable, Sendable {
     }
 
     // MARK: - Legs
+
+    /// Combined Cash (with `usdTotals`) is current only while every part is:
+    /// the HyperEVM Cash wallet and the ATLAS Cash part. Without an ATLAS
+    /// wallet it is the HyperEVM Cash's own freshness.
+    static func combinedCashCurrent(_ snapshot: WalletSnapshot) -> Bool {
+        let hyperevm = snapshot.cash.walletState != WalletState.unavailable.rawValue
+        guard snapshot.usdTotals != nil, let zero = snapshot.cashBalances?.first(where: { $0.side == "zero" }) else { return hyperevm }
+        return hyperevm && zero.current
+    }
+
+    /// Combined Cash is as of its oldest part.
+    static func combinedCashAsOf(_ snapshot: WalletSnapshot) -> String? {
+        let hyperevm = snapshot.cash.balances.asOf.time
+        guard snapshot.usdTotals != nil, let zero = snapshot.cashBalances?.first(where: { $0.side == "zero" })?.asOf, !zero.isEmpty else { return hyperevm }
+        let parse: (String) -> Date? = { raw in
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f.date(from: raw) { return d }
+            f.formatOptions = [.withInternetDateTime]
+            return f.date(from: raw)
+        }
+        guard let h = hyperevm, let hd = parse(h) else { return zero }
+        guard let zd = parse(zero) else { return h }
+        return zd < hd ? zero : h
+    }
 
     /// Cash + moving + trading from `usdTotals`, nil unless each is a
     /// canonical integer (Cash and moving non-negative, trading signed).
