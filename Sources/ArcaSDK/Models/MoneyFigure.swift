@@ -356,11 +356,18 @@ public struct WalletMoney: Equatable, Sendable {
         // receipts cross it too.
         // With an ATLAS wallet the total is `usdTotals` (USDC and USDT at par),
         // so Cash and every account, ATLAS ones included, add up to it.
-        let totalMicro: String? = usd.map { $0.totalMicro.isEmpty ? nil : Optional($0.totalMicro) } ?? Optional(snapshot.totals.totalMicro)
+        // A server that could not prove the source wallet's part served the
+        // total empty (2026-11-30: an owner's known Cash and total shown as
+        // unavailable). The custody money is still known: the total is then
+        // Cash + moving + trading from `usdTotals`, not current, source
+        // "usd_custody". Components that do not parse leave it unknown.
+        let custody = usd.flatMap { $0.totalMicro.isEmpty ? Self.custodyMicro($0) : nil }
+        let totalMicro: String? = usd.map { $0.totalMicro.isEmpty ? custody : Optional($0.totalMicro) } ?? Optional(snapshot.totals.totalMicro)
         var total = MoneyFigure(kind: .total, settledMicro: totalMicro, availableMicro: nil,
                                 arriving: legs.total.arriving + cashLegs.arriving, departing: legs.total.departing + cashLegs.departing,
-                                asOf: snapshot.composedAt.isEmpty ? nil : snapshot.composedAt, current: usd?.current ?? snapshot.totals.current,
-                                source: usd == nil ? "totals" : "usd_totals")
+                                asOf: snapshot.composedAt.isEmpty ? nil : snapshot.composedAt,
+                                current: custody != nil ? false : (usd?.current ?? snapshot.totals.current),
+                                source: usd == nil ? "totals" : (custody != nil ? "usd_custody" : "usd_totals"))
 
         // Predicted legs: only operations the frame does not carry yet.
         let framed = Set(snapshot.operations.compactMap(\.requestId)) .union(snapshot.operations.map(\.operationId))
@@ -396,6 +403,22 @@ public struct WalletMoney: Equatable, Sendable {
     }
 
     // MARK: - Legs
+
+    /// Cash + moving + trading from `usdTotals`, nil unless each is a
+    /// canonical integer (Cash and moving non-negative, trading signed).
+    static func custodyMicro(_ usd: WalletUSDTotals) -> String? {
+        func integer(_ s: String, signed: Bool) -> Int64? {
+            let digits = signed && s.hasPrefix("-") ? String(s.dropFirst()) : s
+            guard !digits.isEmpty, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber),
+                  digits == "0" || !digits.hasPrefix("0") else { return nil }
+            return Int64(s)
+        }
+        guard let cash = integer(usd.cashMicro, signed: false), let moving = integer(usd.movingMicro, signed: false),
+              let trading = integer(usd.tradingMicro, signed: true) else { return nil }
+        let (a, o1) = cash.addingReportingOverflow(moving)
+        let (b, o2) = a.addingReportingOverflow(trading)
+        return o1 || o2 ? nil : String(b)
+    }
 
     /// ATLAS account states that `usdTotals` does not count.
     static let atlasStatesOutsideTotals: Set<String> = ["set_aside", "awaiting_account", "opening"]

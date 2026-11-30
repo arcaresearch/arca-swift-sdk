@@ -60,6 +60,25 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertTrue(money.complete)
     }
 
+    /// 2026-11-30, Gobi Live: an unfunded ATLAS wallet made `usdTotals`
+    /// appear, the server could not prove the source wallet's part and served
+    /// the total empty, and the owner's known Cash and total showed as
+    /// unavailable. Read from that server's frame (two Hyperliquid accounts,
+    /// an unproven source), the total is the custody total, not current; Cash
+    /// stays known. From a server with the fix, the same wallet's total is
+    /// served and current.
+    func testAnUnprovenSourceDoesNotBlankTheTotal() throws {
+        let before = WalletMoney.compose(try Self.fixture("06-atlas-unproven-source-before-fix"))
+        XCTAssertEqual(before.total.settledMicro, "400240000")
+        XCTAssertFalse(before.total.current)
+        XCTAssertEqual(before.total.source, "usd_custody")
+        XCTAssertEqual(before.cash.settledMicro, "2630000")
+        XCTAssertEqual(before.accountOrder, ["trading", "trading2"])
+        let fixed = WalletMoney.compose(try Self.fixture("05-atlas-unproven-source"))
+        XCTAssertEqual(fixed.total.settledMicro, "400240000")
+        XCTAssertEqual(fixed.total.source, "usd_totals")
+    }
+
     func testAStaleReadingMakesTheFrameNotCurrent() throws {
         let money = WalletMoney.compose(try Self.fixture("02-atlas-stale"))
         XCTAssertEqual(money.total.settledMicro, "169130000")
@@ -67,18 +86,21 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertFalse(money.current)
     }
 
-    /// A total the server could not prove is served empty: the frame shows it
-    /// as unknown, never as the USDC side alone.
+    /// A total the SDK cannot vouch for at all shows as unknown, never as the
+    /// USDC side alone.
     func testAnUnprovenTotalIsUnknown() throws {
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { url.deleteLastPathComponent() }
         url.appendPathComponent("testdata/wallet-atlas/01-atlas-current.json")
         guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("fixtures not present") }
         var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        wire["usdTotals"] = ["currency": "USD", "cashMicro": "127630000", "movingMicro": "0", "tradingMicro": "41500000",
+        // Components that did not add up on the server are served empty:
+        // nothing to vouch for, so the total and Cash stay unknown.
+        wire["usdTotals"] = ["currency": "USD", "cashMicro": "", "movingMicro": "", "tradingMicro": "",
                              "totalMicro": "", "complete": false, "current": false, "staleAt": "2026-11-29T20:16:03.123000Z"]
         let money = WalletMoney.compose(try JSONDecoder().decode(WalletSnapshot.self, from: JSONSerialization.data(withJSONObject: wire)))
         XCTAssertNil(money.total.settledMicro)
+        XCTAssertNil(money.cash.settledMicro)
         XCTAssertFalse(money.complete)
     }
 }
