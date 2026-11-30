@@ -131,20 +131,26 @@ public struct WalletEndpoint: Codable, Equatable, Sendable {
 /// provider confirmed that is not on chain yet; listed, never summed).
 /// `amountMicro` is what arrives.
 public struct WalletMoving: Codable, Equatable, Sendable {
+    /// The operation's id. A crossing carried in chunks has one row per chunk
+    /// still in transit, all under the crossing's id.
     public let operationId: String
     public let kind: String
     public let leg: String
     public let amountMicro: String
     public let from: WalletEndpoint
     public let to: WalletEndpoint
+    /// Set on a crossing's row only: `USDC` into ATLAS, `USDT` out;
+    /// `amountMicro` is the sending amount.
+    public let currency: String?
 
-    public init(operationId: String, kind: String, leg: String, amountMicro: String, from: WalletEndpoint, to: WalletEndpoint) {
+    public init(operationId: String, kind: String, leg: String, amountMicro: String, from: WalletEndpoint, to: WalletEndpoint, currency: String? = nil) {
         self.operationId = operationId
         self.kind = kind
         self.leg = leg
         self.amountMicro = amountMicro
         self.from = from
         self.to = to
+        self.currency = currency
     }
 
     public var typedLeg: WalletMovingLeg? { WalletMovingLeg(rawValue: leg) }
@@ -867,6 +873,10 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
     public let atlas: WalletAtlas?
     /// The server-composed wallet total in micro-USD, counting USDC and USDT at par. Availability remains per side; respect complete, current and staleAt.
     public let usdTotals: WalletUSDTotals?
+    /// The routes between the owner's two Cash accounts (the crossing), one
+    /// row per direction. Advisory: the quote is the authority. Nil while the
+    /// crossing is not offered. ATLAS is not available yet.
+    public let cashRoutes: [WalletCashRoutePreview]?
     public let accounts: [WalletTradingAccount]
     public let moving: [WalletMoving]
     public let operations: [WalletFundingOperation]
@@ -883,7 +893,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
     public let composedAt: String
 
     private enum CodingKeys: String, CodingKey {
-        case schema, realmId, ownerAddress, arcaPath, boundaryId, cash, cashTarget, cashAccount, cashBalances, atlas, usdTotals, accounts, moving
+        case schema, realmId, ownerAddress, arcaPath, boundaryId, cash, cashTarget, cashAccount, cashBalances, atlas, usdTotals, cashRoutes, accounts, moving
         case operations, atlasOperations, totals, accounting, attention, watermark, composedAt
         case atlasOperationsTruncatedValue = "atlasOperationsTruncated"
     }
@@ -894,7 +904,9 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
                 totals: WalletTotals, accounting: WalletAccounting? = nil, attention: [String] = [],
                 watermark: WalletSnapshotWatermark, composedAt: String = "",
                 cashBalances: [WalletCashBalance]? = nil, atlas: WalletAtlas? = nil, usdTotals: WalletUSDTotals? = nil,
-                atlasOperations: [FundingMoveOperation]? = nil, atlasOperationsTruncated: Bool = false) {
+                atlasOperations: [FundingMoveOperation]? = nil, atlasOperationsTruncated: Bool = false,
+                cashRoutes: [WalletCashRoutePreview]? = nil) {
+        self.cashRoutes = cashRoutes
         self.schema = schema
         self.realmId = realmId
         self.ownerAddress = ownerAddress
@@ -931,6 +943,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
         cashBalances = try c.decodeIfPresent([WalletCashBalance].self, forKey: .cashBalances)
         atlas = try c.decodeIfPresent(WalletAtlas.self, forKey: .atlas)
         usdTotals = try c.decodeIfPresent(WalletUSDTotals.self, forKey: .usdTotals)
+        cashRoutes = try c.decodeIfPresent([WalletCashRoutePreview].self, forKey: .cashRoutes)
         accounts = try c.decodeIfPresent([WalletTradingAccount].self, forKey: .accounts) ?? []
         moving = try c.decodeIfPresent([WalletMoving].self, forKey: .moving) ?? []
         operations = try c.decodeIfPresent([WalletFundingOperation].self, forKey: .operations) ?? []
@@ -956,5 +969,62 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
         guard previous.ownerAddress.lowercased() == ownerAddress.lowercased(), previous.arcaPath == arcaPath,
               previous.realmId == realmId else { return false }
         return watermark.sequence >= previous.watermark.sequence
+    }
+}
+
+/// One row of the snapshot's `cashRoutes` (moves contract, "The route list").
+/// Every field is on every row (revision 10): `reason` is `""` when allowed,
+/// and `minimumRaw`, `maxRaw` and `limitedBy` are `""` when not; a field an
+/// older server omits decodes as `""`. `reason == "route_disabled"` means this
+/// direction is not live: each direction goes live on its own, and a quote or
+/// admission in a direction that is not live throws
+/// `ArcaError.unknown(code: "V9_MOVE_ROUTE_DISABLED", ...)` (403, never a
+/// token refresh). Raw amounts are micro-units of `currencyIn`; `routeMax*`
+/// are `""` when never read, and the maximum is not current after
+/// `routeMaxStaleAt`.
+public struct WalletCashRoutePreview: Codable, Equatable, Sendable {
+    public let route: String
+    public let direction: String
+    public let from: String
+    public let to: String
+    public let currencyIn: String
+    public let currencyOut: String
+    public let allowed: Bool
+    public let reason: String
+    public let requiresSetup: Bool
+    public let minimumRaw: String
+    public let maxRaw: String
+    public let limitedBy: String
+    public let routeMaxRaw: String
+    public let routeMaxReadAt: String
+    public let routeMaxStaleAt: String
+    public let typicalSeconds: Int64
+
+    public init(route: String = "cash_to_cash", direction: String, from: String, to: String, currencyIn: String, currencyOut: String,
+                allowed: Bool, reason: String = "", requiresSetup: Bool = false, minimumRaw: String = "", maxRaw: String = "",
+                limitedBy: String = "", routeMaxRaw: String = "", routeMaxReadAt: String = "", routeMaxStaleAt: String = "", typicalSeconds: Int64 = 0) {
+        self.route = route; self.direction = direction; self.from = from; self.to = to
+        self.currencyIn = currencyIn; self.currencyOut = currencyOut; self.allowed = allowed; self.reason = reason
+        self.requiresSetup = requiresSetup; self.minimumRaw = minimumRaw; self.maxRaw = maxRaw; self.limitedBy = limitedBy
+        self.routeMaxRaw = routeMaxRaw; self.routeMaxReadAt = routeMaxReadAt; self.routeMaxStaleAt = routeMaxStaleAt
+        self.typicalSeconds = typicalSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case route, direction, from, to, currencyIn, currencyOut, allowed, reason, requiresSetup, minimumRaw, maxRaw, limitedBy
+        case routeMaxRaw, routeMaxReadAt, routeMaxStaleAt, typicalSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func string(_ key: CodingKeys) throws -> String { try c.decodeIfPresent(String.self, forKey: key) ?? "" }
+        route = try string(.route); direction = try string(.direction); from = try string(.from); to = try string(.to)
+        currencyIn = try string(.currencyIn); currencyOut = try string(.currencyOut)
+        allowed = try c.decodeIfPresent(Bool.self, forKey: .allowed) ?? false
+        reason = try string(.reason)
+        requiresSetup = try c.decodeIfPresent(Bool.self, forKey: .requiresSetup) ?? false
+        minimumRaw = try string(.minimumRaw); maxRaw = try string(.maxRaw); limitedBy = try string(.limitedBy)
+        routeMaxRaw = try string(.routeMaxRaw); routeMaxReadAt = try string(.routeMaxReadAt); routeMaxStaleAt = try string(.routeMaxStaleAt)
+        typicalSeconds = try c.decodeIfPresent(Int64.self, forKey: .typicalSeconds) ?? 0
     }
 }

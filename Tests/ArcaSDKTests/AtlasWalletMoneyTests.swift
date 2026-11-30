@@ -201,4 +201,28 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertEqual(change.cause, .venue)
         XCTAssertEqual(change.deltaMicro, "500000")
     }
+
+    /// Moves contract revision 10: a crossing carried in chunks has one moving
+    /// row per chunk, all under the crossing's id. At one end they are one
+    /// leg, of their summed amount, at the least advanced chunk's stage.
+    func testAChunkedCrossingIsOneLegPerEnd() throws {
+        let s = try Self.fixture("01-atlas-current")
+        let hyperevm = WalletEndpoint(kind: "cash", arcaId: s.cashTarget.arcaId, arcaPath: s.cashTarget.arcaPath, boundaryId: s.boundaryId)
+        let atlas = WalletEndpoint(kind: "cash", address: s.atlas?.wallet.address)
+        let moving = s.moving + [
+            WalletMoving(operationId: "opr_crossing", kind: "cash_to_cash", leg: "in_transit", amountMicro: "25000000000", from: hyperevm, to: atlas, currency: "USDC"),
+            WalletMoving(operationId: "opr_crossing", kind: "cash_to_cash", leg: "reserved", amountMicro: "15000000000", from: hyperevm, to: atlas, currency: "USDC"),
+        ]
+        let chunked = WalletSnapshot(schema: s.schema, realmId: s.realmId, ownerAddress: s.ownerAddress, arcaPath: s.arcaPath, boundaryId: s.boundaryId,
+                                     cash: s.cash, cashTarget: s.cashTarget, cashAccount: s.cashAccount, accounts: s.accounts, moving: moving,
+                                     operations: s.operations, totals: s.totals, accounting: s.accounting, attention: s.attention,
+                                     watermark: s.watermark, composedAt: s.composedAt, cashBalances: s.cashBalances, atlas: s.atlas,
+                                     usdTotals: s.usdTotals, atlasOperations: s.atlasOperations)
+        let money = WalletMoney.compose(chunked)
+        let arriving = money.cash.arriving.filter { $0.operationId == "opr_crossing" }
+        let departing = money.cash.departing.filter { $0.operationId == "opr_crossing" }
+        XCTAssertEqual(arriving.map(\.amountMicro), ["40000000000"]); XCTAssertEqual(arriving.map(\.stage), [.reserved])
+        XCTAssertEqual(departing.map(\.amountMicro), ["15000000000"]); XCTAssertEqual(departing.map(\.stage), [.reserved])
+        XCTAssertTrue((money.total.arriving + money.total.departing).allSatisfy { $0.operationId != "opr_crossing" })
+    }
 }

@@ -543,8 +543,8 @@ public struct WalletMoney: Equatable, Sendable {
                 place(arriving, at: toParty, in: &out)
             }
             // The total shows only what crosses the wallet boundary.
-            if toParty.crossesWallet && !fromParty.crossesWallet { out.total.departing.append(departing) }
-            if fromParty.crossesWallet && !toParty.crossesWallet { out.total.arriving.append(arriving) }
+            if toParty.crossesWallet && !fromParty.crossesWallet { appendLeg(departing, to: &out.total.departing) }
+            if fromParty.crossesWallet && !toParty.crossesWallet { appendLeg(arriving, to: &out.total.arriving) }
         }
         // ATLAS moves are not in `moving`; they are in `atlasOperations`. A
         // pending one is `reserved` (at both ends) until the venue books it,
@@ -568,8 +568,8 @@ public struct WalletMoney: Equatable, Sendable {
                 } else {
                     place(departing, at: fromParty, in: &out)
                 }
-                if toParty.crossesWallet && !fromParty.crossesWallet { out.total.departing.append(departing) }
-                if fromParty.crossesWallet && !toParty.crossesWallet { out.total.arriving.append(arriving) }
+                if toParty.crossesWallet && !fromParty.crossesWallet { appendLeg(departing, to: &out.total.departing) }
+                if fromParty.crossesWallet && !toParty.crossesWallet { appendLeg(arriving, to: &out.total.arriving) }
             }
         }
         return out
@@ -605,13 +605,33 @@ public struct WalletMoney: Equatable, Sendable {
         return ends
     }
 
+    static func stageRank(_ stage: MoneyLegStage) -> Int {
+        switch stage { case .expected: return 0; case .reserved: return 1; case .inTransit: return 2 }
+    }
+
+    /// Adds a leg to one end's list, one leg per operation and direction. A
+    /// crossing carried in chunks has one moving row per chunk, all under the
+    /// crossing's id (moves contract revision 10): at one end they are one
+    /// leg, of their summed amount, at the least advanced chunk's stage.
+    static func appendLeg(_ leg: MoneyLeg, to list: inout [MoneyLeg]) {
+        guard let i = list.firstIndex(where: { $0.operationId == leg.operationId && $0.direction == leg.direction && $0.predicted == leg.predicted }) else {
+            list.append(leg); return
+        }
+        let same = list[i]
+        let amount: String
+        if let x = Micro.parse(same.amountMicro), let y = Micro.parse(leg.amountMicro) { amount = String(x &+ y) } else { amount = same.amountMicro }
+        let stage = stageRank(leg.stage) < stageRank(same.stage) ? leg.stage : same.stage
+        list[i] = MoneyLeg(operationId: same.operationId, requestId: same.requestId, kind: same.kind, direction: same.direction, stage: stage,
+                           amountMicro: amount, counterparty: same.counterparty, predicted: same.predicted, startedAt: same.startedAt)
+    }
+
     static func place(_ leg: MoneyLeg, at party: MoneyCounterparty, in legs: inout LegsByEnd) {
         switch party {
         case .cash:
-            if leg.direction == .outgoing { legs.cash.departing.append(leg) } else { legs.cash.arriving.append(leg) }
+            if leg.direction == .outgoing { appendLeg(leg, to: &legs.cash.departing) } else { appendLeg(leg, to: &legs.cash.arriving) }
         case .account(let arcaId, _):
             var ends = legs.accounts[arcaId] ?? LegEnds()
-            if leg.direction == .outgoing { ends.departing.append(leg) } else { ends.arriving.append(leg) }
+            if leg.direction == .outgoing { appendLeg(leg, to: &ends.departing) } else { appendLeg(leg, to: &ends.arriving) }
             legs.accounts[arcaId] = ends
         case .external, .unknown:
             break // not an end this frame can show
@@ -637,8 +657,8 @@ public struct WalletMoney: Equatable, Sendable {
                                 amountMicro: prediction.amountMicro, counterparty: fromParty, predicted: true)
         place(departing, at: fromParty, in: &out)
         place(arriving, at: toParty, in: &out)
-        if toParty.crossesWallet && !fromParty.crossesWallet { out.total.departing.append(departing) }
-        if fromParty.crossesWallet && !toParty.crossesWallet { out.total.arriving.append(arriving) }
+        if toParty.crossesWallet && !fromParty.crossesWallet { appendLeg(departing, to: &out.total.departing) }
+        if fromParty.crossesWallet && !toParty.crossesWallet { appendLeg(arriving, to: &out.total.arriving) }
         return out
     }
 
