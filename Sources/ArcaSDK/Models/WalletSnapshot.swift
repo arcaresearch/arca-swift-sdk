@@ -976,7 +976,9 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
 /// Every field is on every row (revision 10): `reason` is `""` when allowed,
 /// and `minimumRaw`, `maxRaw` and `limitedBy` are `""` when not; a field an
 /// older server omits decodes as `""`. `reason` is `route_disabled`,
-/// `cash_not_ready`, `atlas_wallet_not_funded`, `account_busy`,
+/// `cash_not_ready`, `atlas_wallet_not_funded`, `atlas_wallet_not_active`
+/// (into ATLAS only: the wallet has not signed Enable Trading, and ATLAS may
+/// hold deposits to a pending wallet), `account_busy`,
 /// `route_unavailable` or `unavailable` (Arca could not read what the row
 /// needs just now; the snapshot is otherwise whole and the row may be allowed
 /// at the next one); treat any other reason as not allowed.
