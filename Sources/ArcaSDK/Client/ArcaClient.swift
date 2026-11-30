@@ -105,6 +105,12 @@ public final class ArcaClient: @unchecked Sendable {
         return try await requestOnce(method: "POST", path: path, body: body, classifyTransient: false)
     }
 
+    /// `postOnce` for a route that takes its realm in the query.
+    func postOnce<T: Decodable>(_ path: String, query: [String: String], body: any Encodable) async throws -> T {
+        try Task.checkCancellation()
+        return try await requestOnce(method: "POST", path: path, query: query, body: body, classifyTransient: false)
+    }
+
     public func patch<T: Decodable>(_ path: String, query: [String: String]? = nil, body: (any Encodable)? = nil) async throws -> T {
         try await executeWithAuthRetry(method: "PATCH", path: path, query: query, body: body)
     }

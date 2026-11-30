@@ -134,7 +134,11 @@ public struct MoneyFigure: Equatable, Sendable {
     public let settledMicro: String?
     /// What the figure can pay out now: Cash `availableMicro` (confirmed less
     /// reservations), an account's `withdrawableMicro` plus `spotMicro`; nil
-    /// for the total and for an account with no well-formed balances.
+    /// for the total and for an account with no well-formed balances. With
+    /// `usdTotals` served, Cash's `settledMicro` is both Cash balances
+    /// (HyperEVM USDC plus ATLAS USDT) but its `availableMicro` stays what the
+    /// HyperEVM Cash wallet can pay out, never ATLAS USDT: show it as its own
+    /// line, never as a share of the figure.
     public let availableMicro: String?
     /// Money on its way in, one leg per operation.
     public let arriving: [MoneyLeg]
@@ -374,7 +378,9 @@ public struct WalletMoney: Equatable, Sendable {
                                 source: usd == nil ? "totals" : (custody != nil ? "usd_custody" : "usd_totals"))
 
         // Predicted legs: only operations the frame does not carry yet.
-        let framed = Set(snapshot.operations.compactMap(\.requestId)) .union(snapshot.operations.map(\.operationId))
+        // An ATLAS move the frame lists retires its prediction too.
+        let framed = Set(snapshot.operations.compactMap(\.requestId)).union(snapshot.operations.map(\.operationId))
+            .union((snapshot.atlasOperations ?? []).map(\.operationId))
         for prediction in predictions where !framed.contains(prediction.requestId) && !(prediction.operationId.map { framed.contains($0) } ?? false) {
             let predicted = predictedLegs(prediction, snapshot: snapshot)
             if let leg = predicted.cash.departing.first { cash = cash.adding(arriving: [], departing: [leg]) }
@@ -464,6 +470,7 @@ public struct WalletMoney: Equatable, Sendable {
     }
 
     static func counterparty(_ endpoint: WalletEndpoint, snapshot: WalletSnapshot) -> MoneyCounterparty {
+        if endpoint.isCash, isAtlasCash(arcaId: endpoint.arcaId, address: endpoint.address, snapshot: snapshot) { return .cash }
         if endpoint.isCash {
             // An identified Cash endpoint can belong to another owner. Only
             // the unqualified local-prediction sentinel implies this wallet.
@@ -475,11 +482,37 @@ public struct WalletMoney: Equatable, Sendable {
         }
         if let arcaId = endpoint.arcaId {
             if let account = snapshot.account(arcaId: arcaId) { return .account(arcaId: arcaId, name: account.name) }
+            if let atlas = snapshot.atlas?.account(arcaId: arcaId) { return .account(arcaId: arcaId, name: atlas.labels["name"]) }
             return .unknown(arcaId: arcaId)
         }
         if endpoint.kind == "external" || endpoint.address != nil || (!endpoint.kind.isEmpty && endpoint.kind != "cash") {
             return .external(address: endpoint.address)
         }
+        return .unknown(arcaId: nil)
+    }
+
+    /// An end that is this wallet's ATLAS Cash: with `usdTotals`, Cash on
+    /// screen is both Cash balances, so it is the same figure. Named by the
+    /// ATLAS wallet's address or by the Zero-side Cash object.
+    static func isAtlasCash(arcaId: String?, address: String?, snapshot: WalletSnapshot) -> Bool {
+        guard snapshot.usdTotals != nil, let atlas = snapshot.atlas else { return false }
+        if let address, !address.isEmpty, address.lowercased() == atlas.wallet.address.lowercased() { return true }
+        if let arcaId, !arcaId.isEmpty, snapshot.cashBalances?.first(where: { $0.side == "zero" })?.arcaId == arcaId { return true }
+        return false
+    }
+
+    /// An ATLAS move's end as a counterparty: ATLAS Cash, an ATLAS account
+    /// by arcaId, or unknown.
+    static func atlasCounterparty(_ end: AtlasMoveEnd, snapshot: WalletSnapshot) -> MoneyCounterparty {
+        if end.kind == "cash" {
+            return end.address == nil || end.address == "" || isAtlasCash(arcaId: end.arcaId, address: end.address, snapshot: snapshot)
+                ? .cash : .external(address: end.address)
+        }
+        if let arcaId = end.arcaId, !arcaId.isEmpty {
+            if let atlas = snapshot.atlas?.account(arcaId: arcaId) { return .account(arcaId: arcaId, name: atlas.labels["name"]) }
+            return .unknown(arcaId: arcaId)
+        }
+        if let address = end.address, !address.isEmpty { return .external(address: address) }
         return .unknown(arcaId: nil)
     }
 
@@ -512,6 +545,32 @@ public struct WalletMoney: Equatable, Sendable {
             // The total shows only what crosses the wallet boundary.
             if toParty.crossesWallet && !fromParty.crossesWallet { out.total.departing.append(departing) }
             if fromParty.crossesWallet && !toParty.crossesWallet { out.total.arriving.append(arriving) }
+        }
+        // ATLAS moves are not in `moving`; they are in `atlasOperations`. A
+        // pending one is `reserved` (at both ends) until the venue books it,
+        // then `in_transit` toward its destination until the ledger shows
+        // both ends. Only with `usdTotals`, when ATLAS Cash and accounts are figures.
+        if snapshot.usdTotals != nil {
+            for op in snapshot.atlasOperations ?? [] {
+                guard op.status == "pending", let move = op.move, let atlas = move.atlas, !move.amountRaw.isEmpty else { continue }
+                let stage: MoneyLegStage = (atlas.bookedAt ?? "").isEmpty ? .reserved : .inTransit
+                let fromParty = atlasCounterparty(atlas.from, snapshot: snapshot)
+                let toParty = atlasCounterparty(atlas.to, snapshot: snapshot)
+                let departing = MoneyLeg(operationId: op.operationId, kind: op.kind, direction: .outgoing, stage: stage,
+                                         amountMicro: move.amountRaw, counterparty: toParty, startedAt: op.createdAt)
+                let arriving = MoneyLeg(operationId: op.operationId, kind: op.kind, direction: .incoming, stage: stage,
+                                        amountMicro: move.amountRaw, counterparty: fromParty, startedAt: op.createdAt)
+                if stage == .reserved {
+                    place(departing, at: fromParty, in: &out)
+                    place(arriving, at: toParty, in: &out)
+                } else if isListed(toParty) {
+                    place(arriving, at: toParty, in: &out)
+                } else {
+                    place(departing, at: fromParty, in: &out)
+                }
+                if toParty.crossesWallet && !fromParty.crossesWallet { out.total.departing.append(departing) }
+                if fromParty.crossesWallet && !toParty.crossesWallet { out.total.arriving.append(arriving) }
+            }
         }
         return out
     }
@@ -644,7 +703,7 @@ public struct WalletMoney: Equatable, Sendable {
             return MoneyChange(cause: moved.cause, deltaMicro: delta, sequence: sequence, retired: moved.retired, operationStatus: moved.status)
         }
         if delta == "0" { return nil }
-        if let account, account.balances?.typedSource == .hyperliquidWs {
+        if (account?.balances?.typedSource == .hyperliquidWs) || figure.source == "atlas_reading" {
             return MoneyChange(cause: .venue, deltaMicro: delta, sequence: sequence)
         }
         return nil
@@ -675,6 +734,22 @@ public struct WalletMoney: Equatable, Sendable {
                 touched.append((op.operationId, op.kind))
             }
         }
+        let beforeAtlas = Dictionary((previousMoney.snapshot.atlasOperations ?? []).map { ($0.operationId, $0) }, uniquingKeysWith: { first, _ in first })
+        for op in snapshot.atlasOperations ?? [] {
+            guard let atlas = op.move?.atlas else { continue }
+            let ends = [atlasCounterparty(atlas.from, snapshot: snapshot), atlasCounterparty(atlas.to, snapshot: snapshot)]
+            let touchesFigure: Bool
+            switch figure.kind {
+            case .cash: touchesFigure = ends.contains(.cash)
+            case .account(let arcaId): touchesFigure = ends.contains { if case .account(let id, _) = $0 { return id == arcaId } else { return false } }
+            case .total: touchesFigure = ends.contains { $0.crossesWallet }
+            }
+            guard touchesFigure else { continue }
+            let old = beforeAtlas[op.operationId]
+            if old == nil || old?.stage != op.stage || old?.status != op.status || old?.move?.atlas?.bookedAt != atlas.bookedAt {
+                touched.append((op.operationId, op.kind))
+            }
+        }
         var cashStatus: [String: String] = [:]
         if figure.kind == .cash || figure.kind == .total {
             let beforeCash = Dictionary(previousMoney.snapshot.cash.operations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -684,7 +759,8 @@ public struct WalletMoney: Equatable, Sendable {
             }
         }
         guard let (id, kind) = touched.first else { return nil }
-        let status = snapshot.operations.first { $0.operationId == id }?.status ?? cashStatus[id]
+        let status = snapshot.operations.first { $0.operationId == id }?.status
+            ?? snapshot.atlasOperations?.first { $0.operationId == id }?.status ?? cashStatus[id]
         return Moved(cause: .operation(operationId: id, kind: kind), retired: retired[id], status: status)
     }
 

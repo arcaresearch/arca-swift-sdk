@@ -130,4 +130,75 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertNil(money.cash.settledMicro)
         XCTAssertFalse(money.complete)
     }
+
+    // Review finding, 2026-11-30: the money frame read in-flight legs only
+    // from moving and operations, never from atlasOperations, so an ATLAS move
+    // showed nothing arriving or departing; predictions could not name an ATLAS
+    // end and were never retired by the frame; change was never set on an
+    // ATLAS account.
+    func testAnAtlasMoveShowsInFlightOnItsTwoEnds() throws {
+        let reserved = WalletMoney.compose(try Self.fixture("08-atlas-move-reserved"))
+        let departing = try XCTUnwrap(reserved.cash.departing.first)
+        XCTAssertEqual(reserved.cash.departing.count, 1)
+        XCTAssertEqual(departing.operationId, "opr_atlas_move")
+        XCTAssertEqual(departing.stage, .reserved)
+        XCTAssertEqual(departing.amountMicro, "10000000")
+        guard case .account(let arcaId, _) = departing.counterparty else { return XCTFail("counterparty \(departing.counterparty)") }
+        XCTAssertEqual(arcaId, "obj_open")
+        let arriving = try XCTUnwrap(reserved.account("obj_open")?.arriving.first)
+        XCTAssertEqual(arriving.stage, .reserved)
+        XCTAssertEqual(arriving.counterparty, .cash)
+        XCTAssertTrue(reserved.total.arriving.isEmpty)
+        XCTAssertTrue(reserved.total.departing.isEmpty)
+
+        let booked = WalletMoney.compose(try Self.fixture("09-atlas-move-booked"))
+        XCTAssertTrue(booked.cash.departing.isEmpty)
+        XCTAssertEqual(booked.account("obj_open")?.arriving.map(\.stage), [.inTransit])
+
+        let done = WalletMoney.compose(try Self.fixture("10-atlas-move-completed"), previous: booked)
+        XCTAssertEqual(done.account("obj_open")?.arriving, [])
+        let change = try XCTUnwrap(done.account("obj_open")?.change)
+        XCTAssertEqual(change.cause, .operation(operationId: "opr_atlas_move", kind: "cash_to_trading"))
+        XCTAssertEqual(change.operationStatus, "succeeded")
+    }
+
+    func testAPredictionNamesAtlasEndsAndTheFrameRetiresIt() throws {
+        let prediction = MoneyPrediction(requestId: "req-1", operationId: "opr_atlas_move", kind: "cash_to_trading", amountMicro: "10000000",
+                                         from: WalletEndpoint(kind: "cash", address: "0xaa"), to: WalletEndpoint(kind: "trading", arcaId: "obj_open"))
+        let before = WalletMoney.compose(try Self.fixture("01-atlas-current"), predictions: [prediction])
+        let departing = try XCTUnwrap(before.cash.departing.first)
+        XCTAssertTrue(departing.predicted)
+        guard case .account(let predictedId, _) = departing.counterparty else { return XCTFail("counterparty \(departing.counterparty)") }
+        XCTAssertEqual(predictedId, "obj_open")
+        let arriving = try XCTUnwrap(before.account("obj_open")?.arriving.first)
+        XCTAssertTrue(arriving.predicted)
+        XCTAssertEqual(arriving.counterparty, .cash)
+
+        let framed = WalletMoney.compose(try Self.fixture("08-atlas-move-reserved"), predictions: [prediction])
+        XCTAssertEqual(framed.cash.departing.count, 1)
+        XCTAssertFalse(framed.cash.departing[0].predicted)
+    }
+
+    func testAChangeInAnAtlasReadingIsTheVenues() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        url.appendPathComponent("testdata/wallet-atlas/01-atlas-current.json")
+        let before = try Self.fixture("01-atlas-current")
+        var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var watermark = try XCTUnwrap(wire["watermark"] as? [String: Any])
+        watermark["sequence"] = (watermark["sequence"] as? Int ?? 0) + 1
+        wire["watermark"] = watermark
+        var atlas = try XCTUnwrap(wire["atlas"] as? [String: Any])
+        var accounts = try XCTUnwrap(atlas["accounts"] as? [[String: Any]])
+        var balances = try XCTUnwrap(accounts[0]["balances"] as? [String: Any])
+        balances["equityMicro"] = "42000000"
+        accounts[0]["balances"] = balances
+        atlas["accounts"] = accounts
+        wire["atlas"] = atlas
+        let after = try JSONDecoder().decode(WalletSnapshot.self, from: JSONSerialization.data(withJSONObject: wire))
+        let money = WalletMoney.compose(after, previous: WalletMoney.compose(before))
+        let change = try XCTUnwrap(money.account("obj_open")?.change)
+        XCTAssertEqual(change.cause, .venue)
+        XCTAssertEqual(change.deltaMicro, "500000")
+    }
 }
