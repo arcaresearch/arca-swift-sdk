@@ -238,3 +238,134 @@ extension ExchangeState {
             accountingPending: accountingPending, observedAt: observedAt, stateSource: stateSource)
     }
 }
+
+/// A drafted order for ``ExchangeState/estimateLiquidationPriceAfterOrder(markets:order:mids:)``.
+public struct LiquidationOrderDraft: Codable, Sendable, Equatable {
+    /// Canonical market id, e.g. `gll:4294967297`.
+    public var market: String
+    /// `buy` or `sell`.
+    public var side: String
+    /// Size in tokens (decimal string).
+    public var size: String
+    /// The price the order would fill at (decimal string).
+    public var price: String
+    /// `cross` (default) or `isolated`.
+    public var marginMode: String?
+    /// Required for an isolated order: its pool is notional / leverage.
+    public var leverage: Int?
+    /// All-in fee rate (decimal string); nil uses the market's `takerFeeRate`.
+    public var feeRate: String?
+
+    public init(market: String, side: String, size: String, price: String, marginMode: String? = nil, leverage: Int? = nil, feeRate: String? = nil) {
+        self.market = market; self.side = side; self.size = size; self.price = price
+        self.marginMode = marginMode; self.leverage = leverage; self.feeRate = feeRate
+    }
+}
+
+extension SimPosition {
+    /// A copy as the projection for a drafted order leaves it.
+    func projected(market: String, side: PositionSide, size: String, entryPrice: String, marginMode: MarginMode,
+                   isolatedMargin: String?, unrealizedPnl: String) -> SimPosition {
+        SimPosition(
+            id: id, accountId: accountId, realmId: realmId, market: market,
+            side: side, size: size, entryPrice: entryPrice, leverage: leverage,
+            marginUsed: marginUsed, marginMode: marginMode, isolatedMargin: isolatedMargin, unsettledFundingUsd: unsettledFundingUsd,
+            liquidationPrice: nil,
+            unrealizedPnl: unrealizedPnl, returnOnEquity: nil,
+            positionValue: nil, error: error,
+            cumulativeFunding: cumulativeFunding,
+            cumulativeFee: cumulativeFee,
+            cumulativeExchangeFee: cumulativeExchangeFee,
+            cumulativePlatformFee: cumulativePlatformFee,
+            cumulativeBuilderFee: cumulativeBuilderFee,
+            createdAt: createdAt, updatedAt: updatedAt)
+    }
+}
+
+extension ExchangeState {
+    /// The liquidation price the order's market would have right after a
+    /// drafted order fills, on an ATLAS account (`stateSource ==
+    /// "atlas_records"`), by the same rule as
+    /// ``withLiquidationEstimates(markets:mids:)``. The account is projected
+    /// first: the order merged into the same-market position of the same
+    /// margin mode at its price, the fee and any realized P&L moved into the
+    /// cross USDT; an isolated order's pool is notional / leverage, taken from
+    /// the cross USDT. The position is estimated at the order's price, the
+    /// others at `mids` or their own marks.
+    ///
+    /// Nil when the order closes the position, when an input is missing (a
+    /// cross order needs `marginSummary.crossUsdtQuantity`, which Arca
+    /// withholds while an isolated pool is unknown; an isolated order needs
+    /// `leverage`), for an isolated order that reduces a position, when no
+    /// mark liquidates it, and for any account that is not an ATLAS account (a
+    /// Hyperliquid ticket keeps `orderBreakdown`'s estimate).
+    public func estimateLiquidationPriceAfterOrder(markets: [String: Market], order: LiquidationOrderDraft,
+                                                   mids: [String: String] = [:]) -> String? {
+        guard stateSource == "atlas_records",
+              let q = Double(order.size), let px = Double(order.price),
+              let rate = (order.feeRate ?? markets[order.market]?.takerFeeRate).flatMap(Double.init),
+              q > 0, px > 0, rate >= 0 else { return nil }
+        let isolated = order.marginMode == "isolated"
+        let fee = q * px * rate
+        func fmt(_ v: Double) -> String {
+            String(format: "%.12f", v).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+        }
+        var list = positions
+        let at = list.firstIndex { $0.market == order.market && ($0.marginMode == .isolated) == isolated }
+        let orderSign: Double = order.side == "sell" ? -1 : 1
+        var size = q, entry = px, sign = orderSign, realized = 0.0
+        if let at {
+            let existing = list[at]
+            guard let s0 = Double(existing.size), let e0 = Double(existing.entryPrice), s0 > 0 else { return nil }
+            let sign0: Double = existing.side == .short ? -1 : 1
+            if sign0 == orderSign {
+                size = s0 + q; entry = (s0 * e0 + q * px) / size; sign = sign0
+            } else {
+                if isolated { return nil }
+                realized = min(s0, q) * (px - e0) * sign0
+                if q < s0 { size = s0 - q; entry = e0; sign = sign0 }
+                else if q > s0 { size = q - s0; entry = px; sign = orderSign }
+                else { return nil }
+            }
+        }
+        var cash = marginSummary.crossUsdtQuantity.flatMap(Double.init)
+        var pool: String?
+        if isolated {
+            guard let leverage = order.leverage, leverage > 0 else { return nil }
+            let added = q * px / Double(leverage)
+            var before = 0.0
+            if let at {
+                guard let b = list[at].isolatedMargin.flatMap(Double.init) else { return nil }
+                before = b
+            }
+            pool = fmt(before + added)
+            cash = cash.map { $0 - added - fee }
+        } else {
+            cash = cash.map { $0 + realized - fee }
+        }
+        let template = at.map { list[$0] } ?? SimPosition(
+            id: SimPositionID(""), accountId: nil, realmId: nil, market: order.market, side: .long, size: "0", entryPrice: "",
+            leverage: order.leverage ?? 0, marginUsed: "", marginMode: .cross, isolatedMargin: nil, unsettledFundingUsd: nil,
+            liquidationPrice: nil, unrealizedPnl: nil, returnOnEquity: nil, positionValue: nil, error: nil,
+            cumulativeFunding: nil, cumulativeFee: nil, cumulativeExchangeFee: nil, cumulativePlatformFee: nil,
+            cumulativeBuilderFee: nil, createdAt: nil, updatedAt: nil)
+        let projected = template.projected(
+            market: order.market, side: sign < 0 ? .short : .long, size: fmt(size), entryPrice: fmt(entry),
+            marginMode: isolated ? .isolated : .cross, isolatedMargin: isolated ? pool : template.isolatedMargin,
+            unrealizedPnl: fmt(sign * size * (px - entry)))
+        let idx: Int
+        if let at { list[at] = projected; idx = at } else { list.append(projected); idx = list.count - 1 }
+        var summary = marginSummary
+        summary.crossUsdtQuantity = cash.map(fmt)
+        let next = ExchangeState(
+            account: account, marginSummary: summary, crossMarginSummary: crossMarginSummary,
+            crossMaintenanceMarginUsed: crossMaintenanceMarginUsed, positions: list, openOrders: openOrders,
+            feeRates: feeRates, pendingIntents: pendingIntents, pricingMode: pricingMode,
+            collateralModel: collateralModel, tradingAllocation: tradingAllocation,
+            financialInputId: financialInputId, mirrorUnsettledFunding: mirrorUnsettledFunding, stateRefreshIntervalMs: stateRefreshIntervalMs,
+            accountingPending: accountingPending, observedAt: observedAt, stateSource: stateSource)
+        var marks = mids
+        marks[order.market] = order.price
+        return next.withLiquidationEstimates(markets: markets, mids: marks).positions[idx].liquidationPrice
+    }
+}
