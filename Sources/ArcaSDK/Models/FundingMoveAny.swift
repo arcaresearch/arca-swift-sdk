@@ -1,0 +1,285 @@
+import Foundation
+
+// Moves between any two ends (moves contract revision 11). The user moves
+// money from anywhere to anywhere: Cash, any Hyperliquid account, any ATLAS
+// account. Each is one move, with one receipt, one fee and one time; Arca plans
+// the legs, and the app never sees a crossing or a route between the two Cash
+// sides. Behind a realm flag that starts off.
+
+/// One end of a move between any two ends. Cash names nothing: it is the
+/// user's one Cash, wherever Arca holds it. A trading end names its venue
+/// (`hyperliquid` or `gll`, ATLAS) and the account's object id.
+public struct FundingMoveEnd: Codable, Equatable, Hashable, Sendable {
+    public let kind: String
+    public let venue: String?
+    public let arcaId: String?
+
+    /// The user's one Cash.
+    public static let cash = FundingMoveEnd(kind: "cash", venue: nil, arcaId: nil)
+    /// A trading account: venue `hyperliquid` or `gll`.
+    public static func trading(venue: String, arcaId: String) -> FundingMoveEnd {
+        FundingMoveEnd(kind: "trading", venue: venue, arcaId: arcaId)
+    }
+    public static let venueHyperliquid = "hyperliquid"
+    public static let venueAtlas = "gll"
+
+    init(kind: String, venue: String?, arcaId: String?) { self.kind = kind; self.venue = venue; self.arcaId = arcaId }
+
+    /// Reads an end object from a move's `from` or `to`; `nil` when it is not one.
+    init?(_ value: JSONValue?) {
+        guard case .object(let o)? = value, case .string(let kind)? = o["kind"] else { return nil }
+        func string(_ key: String) -> String? { if case .string(let s)? = o[key] { return s }; return nil }
+        let end = FundingMoveEnd(kind: kind, venue: string("venue"), arcaId: string("arcaId"))
+        guard end.isValid else { return nil }
+        self = end
+    }
+
+    var isValid: Bool {
+        switch kind {
+        case "cash": return venue == nil && arcaId == nil
+        case "trading":
+            guard let venue, let arcaId else { return false }
+            return (venue == Self.venueHyperliquid || venue == Self.venueAtlas) && !arcaId.isEmpty &&
+                arcaId == arcaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        default: return false
+        }
+    }
+
+    static func validate(from: FundingMoveEnd, to: FundingMoveEnd) throws {
+        // The two ends differ, and Cash to Cash is not a move.
+        guard from.isValid, to.isValid, from != to else { throw FundingMoveValidation.invalid }
+    }
+}
+
+/// The one fee, in micro-USD: every cost the user pays, summed. Never
+/// negative. `oneTimeSetupRaw` is the part that is a one-time setup
+/// (HyperCore's 1 USDC account activation on an address's first send), shown
+/// on its own line; `"0"` when none. A field an older server omits reads as `""`.
+public struct FundingMoveFee: Codable, Equatable, Sendable {
+    public let amountRaw: String
+    public let oneTimeSetupRaw: String
+    public init(amountRaw: String, oneTimeSetupRaw: String) { self.amountRaw = amountRaw; self.oneTimeSetupRaw = oneTimeSetupRaw }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
+        oneTimeSetupRaw = try c.decodeIfPresent(String.self, forKey: .oneTimeSetupRaw) ?? ""
+    }
+}
+
+/// `amountRaw` is micro-USD, what the destination receives.
+public struct FundingAnyMoveQuoteRequest: Encodable, Equatable, Sendable {
+    public let from: FundingMoveEnd
+    public let to: FundingMoveEnd
+    public let amountRaw: String?
+    public init(from: FundingMoveEnd, to: FundingMoveEnd, amountRaw: String? = nil) {
+        self.from = from; self.to = to; self.amountRaw = amountRaw
+    }
+}
+
+/// The price of a move between any two ends. Before the user confirms, show
+/// the amount, the fee (with `fee.oneTimeSetupRaw` on its own line when it is
+/// not `"0"`), the time, and `signatures`, how many signatures the user gives
+/// over the whole move. `debitRaw` is what leaves the source: `amountRaw +
+/// fee.amountRaw`. A field an older server omits reads as `""` or 0.
+public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
+    public let amountRaw: String
+    public let currency: String
+    public let fee: FundingMoveFee
+    public let debitRaw: String
+    public let typicalSeconds: Int64
+    public let maxSeconds: Int64
+    public let signatures: Int
+    public let minimumRaw: String
+    public let maxRaw: String
+    public let expiresAt: Int64
+    /// The move's steps in order; `check()` checks them.
+    public let legs: [FundingMoveQuoteLeg]
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
+        currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? ""
+        fee = try c.decodeIfPresent(FundingMoveFee.self, forKey: .fee) ?? FundingMoveFee(amountRaw: "", oneTimeSetupRaw: "")
+        debitRaw = try c.decodeIfPresent(String.self, forKey: .debitRaw) ?? ""
+        typicalSeconds = try c.decodeIfPresent(Int64.self, forKey: .typicalSeconds) ?? 0
+        maxSeconds = try c.decodeIfPresent(Int64.self, forKey: .maxSeconds) ?? 0
+        signatures = try c.decodeIfPresent(Int.self, forKey: .signatures) ?? 0
+        minimumRaw = try c.decodeIfPresent(String.self, forKey: .minimumRaw) ?? ""
+        maxRaw = try c.decodeIfPresent(String.self, forKey: .maxRaw) ?? ""
+        expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
+        legs = try c.decodeIfPresent([FundingMoveQuoteLeg].self, forKey: .legs) ?? []
+    }
+
+    /// Throws for a quote a signing app must not act on: no legs, legs out of
+    /// order, an unknown signer, a signed leg with no `expect` or of an
+    /// unknown kind, a signature count that is not the signed legs', a leg
+    /// sending more than `debitRaw`, and, on the leg that pays the solver, a
+    /// destination other than `FundingMoveQuoteLeg.solverAddress`, an
+    /// `expect.amountRaw` other than `sendRaw`, or `sendRaw` outside
+    /// `amountRaw ≤ sendRaw ≤ debitRaw − fee.oneTimeSetupRaw` (a better price
+    /// stays in Cash).
+    public func check() throws {
+        let v = FundingMoveValidation.self
+        guard v.raw(amountRaw), v.raw(debitRaw), v.raw(fee.oneTimeSetupRaw), v.lessThanOrEqual(fee.oneTimeSetupRaw, debitRaw),
+              let available = v.subtract(debitRaw, fee.oneTimeSetupRaw), !legs.isEmpty else { throw FundingMoveValidation.invalid }
+        var signed = 0
+        for (i, leg) in legs.enumerated() {
+            guard leg.index == i, v.raw(leg.sendRaw), v.lessThanOrEqual(leg.sendRaw, debitRaw) else { throw FundingMoveValidation.invalid }
+            if leg.signer == "none" { continue }
+            guard ["you", "your ATLAS wallet"].contains(leg.signer), let e = leg.expect, e.isValid else { throw FundingMoveValidation.invalid }
+            signed += 1
+            if e.kind == "hypercore_send_asset" {
+                guard e.destination == FundingMoveQuoteLeg.solverAddress, e.amountRaw == leg.sendRaw,
+                      v.lessThanOrEqual(amountRaw, leg.sendRaw), v.lessThanOrEqual(leg.sendRaw, available) else { throw FundingMoveValidation.invalid }
+            }
+        }
+        guard signed == signatures else { throw FundingMoveValidation.invalid }
+    }
+
+    /// Throws for an owner action that is not this reviewed quote's: no
+    /// `legIndex`, a leg the quote does not sign, or an `expect` that differs
+    /// from that leg's. Run it, then check `typedData` against `expect` and
+    /// your own pins, before asking the user to sign.
+    public func check(_ action: AtlasOwnerAction) throws {
+        try check()
+        guard let i = action.legIndex, legs.indices.contains(i), let want = legs[i].expect,
+              action.expect == want, action.typedData != .null else { throw FundingMoveValidation.invalid }
+    }
+
+    /// Copies the reviewed terms into a request between the same two ends.
+    /// Throws for a quote with no amount or fee, an amount outside its bounds,
+    /// a debit that is not the amount plus the fee, a one-time setup larger
+    /// than the fee, or no expiry.
+    /// For a Move back, pass `backOf`, the stopped move's id.
+    public func request(requestId: String, from: FundingMoveEnd, to: FundingMoveEnd, backOf: String? = nil) throws -> FundingAnyMoveRequest {
+        let v = FundingMoveValidation.self
+        guard v.requestID(requestId), expiresAt > 0,
+              v.raw(amountRaw), amountRaw != "0", v.raw(fee.amountRaw), v.raw(fee.oneTimeSetupRaw), v.raw(debitRaw),
+              v.raw(minimumRaw), v.raw(maxRaw),
+              v.lessThanOrEqual(minimumRaw, amountRaw), v.lessThanOrEqual(amountRaw, maxRaw),
+              v.lessThanOrEqual(fee.oneTimeSetupRaw, fee.amountRaw),
+              let sum = FundingMoveValidation.add(amountRaw, fee.amountRaw), sum == debitRaw else { throw FundingMoveValidation.invalid }
+        try FundingMoveEnd.validate(from: from, to: to)
+        try check()
+        return FundingAnyMoveRequest(requestId: requestId, from: from, to: to, amountRaw: amountRaw, feeRaw: fee.amountRaw,
+            quoteExpiresAt: expiresAt, backOf: backOf)
+    }
+}
+
+/// Admits a reviewed quote: `feeRaw` and `quoteExpiresAt` echo its
+/// `fee.amountRaw` and `expiresAt`. Keep `requestId` across a lost reply.
+public struct FundingAnyMoveRequest: Encodable, Equatable, Sendable {
+    public let requestId: String
+    public let from: FundingMoveEnd
+    public let to: FundingMoveEnd
+    public let amountRaw: String
+    public let feeRaw: String
+    public let quoteExpiresAt: Int64
+    /// Makes this move the Move back of a stopped move: `from` is where its
+    /// money rests and `to` its source. A move is moved back once.
+    public let backOf: String?
+    public init(requestId: String, from: FundingMoveEnd, to: FundingMoveEnd, amountRaw: String, feeRaw: String, quoteExpiresAt: Int64, backOf: String? = nil) {
+        self.requestId = requestId; self.from = from; self.to = to; self.amountRaw = amountRaw
+        self.feeRaw = feeRaw; self.quoteExpiresAt = quoteExpiresAt; self.backOf = backOf
+    }
+}
+
+/// One leg of a quoted move. `sendRaw` is exactly what it moves out of its
+/// source, micro-USD; for the leg that pays the transfer service's solver it
+/// is exactly the SendAsset amount. `expect` is present on a leg someone signs.
+public struct FundingMoveQuoteLeg: Codable, Equatable, Sendable {
+    public let index: Int
+    public let signer: String
+    public let sendRaw: String
+    public let expect: FundingMoveLegExpect?
+    /// The transfer service's HyperCore solver, the only destination a
+    /// `hypercore_send_asset` leg may pay (moves contract revision 11, read
+    /// 2026-11-30). Arca pins it too; if it changes, both sides fail closed
+    /// until a pin update ships.
+    public static let solverAddress = "0xb070aee25ce435e3c6cbfd2376639f7e23358ecf"
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? -1
+        signer = try c.decodeIfPresent(String.self, forKey: .signer) ?? ""
+        sendRaw = try c.decodeIfPresent(String.self, forKey: .sendRaw) ?? ""
+        expect = try c.decodeIfPresent(FundingMoveLegExpect.self, forKey: .expect)
+    }
+}
+
+/// What a signed leg's document must say. `kind` is `v9_move`,
+/// `hypercore_send_asset` or `atlas_transfer`; `destination` is the address
+/// it pays (lowercase); `amountRaw` is micro-USD (for the SendAsset, convert
+/// it to the document's decimal amount before comparing).
+public struct FundingMoveLegExpect: Codable, Equatable, Sendable {
+    public let kind: String
+    public let destination: String
+    public let token: String
+    public let amountRaw: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        destination = try c.decodeIfPresent(String.self, forKey: .destination) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
+    }
+    var isValid: Bool {
+        ["v9_move", "hypercore_send_asset", "atlas_transfer"].contains(kind) && !token.isEmpty &&
+            FundingMoveValidation.raw(amountRaw) && FundingMoveValidation.address(destination) == destination
+    }
+}
+
+/// One step of a move between any two ends, in order. A leg names no venue
+/// or route. `state` is `pending` (not reached yet), `waiting_for_signature`
+/// (only the current leg, at most one at a time), `in_progress`, `done` or
+/// `stopped` (it moved nothing: on the first leg the move is `failed`, later
+/// it is `stopped`); `signer` is `none`, `you` or `your ATLAS wallet`.
+public struct FundingMoveLeg: Codable, Equatable, Sendable {
+    public let index: Int
+    public let state: String
+    public let signer: String
+    /// The quote's `sendRaw` and `expect` for this leg, when the server repeats them.
+    public let sendRaw: String?
+    public let expect: FundingMoveLegExpect?
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        signer = try c.decodeIfPresent(String.self, forKey: .signer) ?? ""
+        sendRaw = try c.decodeIfPresent(String.self, forKey: .sendRaw)
+        expect = try c.decodeIfPresent(FundingMoveLegExpect.self, forKey: .expect)
+    }
+}
+
+/// Where a stopped move's money is, always somewhere the user owns: `place`
+/// `cash`, `account` (`arcaId` names it) or `your_wallet`. The app offers
+/// Finish, which continues the same move, and Move back, a new move.
+public struct FundingMoveRestsIn: Codable, Equatable, Sendable {
+    public let place: String
+    public let arcaId: String?
+    public let amountRaw: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        place = try c.decodeIfPresent(String.self, forKey: .place) ?? ""
+        arcaId = try c.decodeIfPresent(String.self, forKey: .arcaId)
+        amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
+    }
+}
+
+/// Stages of a move between any two ends (`operation.stage`).
+/// `waitingForSignature`, `inProgress` and `needsAttention` are status
+/// `pending`; `completed` is `succeeded`; `stopped` is `stopped`; `failed` is
+/// `failed`.
+public enum FundingMoveStage {
+    /// A leg waits for the user's signature (`ownerAction` names it).
+    public static let waitingForSignature = "waiting_for_signature"
+    /// Legs are running; the money is in transit.
+    public static let inProgress = "in_progress"
+    /// The destination received `amountRaw`.
+    public static let completed = "completed"
+    /// A middle leg could not run; `move.restsIn` says where the money is. Nothing is lost.
+    public static let stopped = "stopped"
+    /// The first leg did not run. Nothing moved.
+    public static let failed = "failed"
+    /// A leg is late past its bound: in transit, never failed or returned.
+    public static let needsAttention = "needs_attention"
+}

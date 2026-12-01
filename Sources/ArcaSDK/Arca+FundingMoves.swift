@@ -57,6 +57,73 @@ extension Arca {
         return result
     }
 
+    /// Prices a move between any two ends (moves contract revision 11). It
+    /// refuses as moves do (`V9_MOVE_ABOVE_MAX`, `V9_MOVE_BELOW_MINIMUM`,
+    /// `V9_MOVE_ROUTE_DISABLED`) and a pair the realm's phase does not serve
+    /// with `V9_MOVE_ROUTE_UNSUPPORTED`.
+    public func quoteFundingV9AnyMove(_ request: FundingAnyMoveQuoteRequest) async throws -> FundingAnyMoveQuote {
+        try FundingMoveEnd.validate(from: request.from, to: request.to)
+        struct Body: Encodable { let realmId: String; let ends = "any"; let from: FundingMoveEnd; let to: FundingMoveEnd; let amountRaw: String? }
+        return try await client.postOnce("/custody/v9/funding/moves/quote",
+            body: Body(realmId: realm, from: request.from, to: request.to, amountRaw: request.amountRaw))
+    }
+
+    /// Admits a move between any two ends. The operation is the whole move,
+    /// and its id the move's only id. While a leg waits for a signature,
+    /// `ownerAction` names it (`legIndex`); answer with
+    /// `submitFundingV9MoveLegSignature`. This SDK never signs.
+    public func createFundingV9AnyMove(_ request: FundingAnyMoveRequest) async throws -> FundingMoveAdmission {
+        try FundingMoveEnd.validate(from: request.from, to: request.to)
+        guard FundingMoveValidation.requestID(request.requestId) else { throw FundingMoveValidation.invalid }
+        return try await client.postOnce("/custody/v9/funding/moves", body: AnyMoveBody(realm: realm, request))
+    }
+
+    /// Fences an expired, never-admitted move between any two ends, or
+    /// returns its admission if admission won.
+    public func retireFundingV9AnyMove(_ request: FundingAnyMoveRequest) async throws -> FundingMoveResolution {
+        try FundingMoveEnd.validate(from: request.from, to: request.to)
+        guard FundingMoveValidation.requestID(request.requestId) else { throw FundingMoveValidation.invalid }
+        let result: FundingMoveResolution = try await client.postOnce("/custody/v9/funding/moves/retire", body: AnyMoveBody(realm: realm, request))
+        try result.validate(requestId: request.requestId, retirement: true)
+        return result
+    }
+
+    /// Runs a stopped move's stopped leg again; the move keeps its id. A move
+    /// that is not stopped is `409 V9_MOVE_REQUEST_CONFLICT`. Move back is a
+    /// new move: `createFundingV9AnyMove` with `backOf`.
+    public func finishFundingV9Move(_ moveId: String) async throws -> FundingMoveAdmission {
+        try Self.validateFundingMoveId(moveId)
+        struct Body: Encodable { let realmId: String }
+        let result: FundingMoveAdmission = try await client.postOnce("/custody/v9/funding/moves/\(moveId)/finish", body: Body(realmId: realm))
+        guard result.operation.operationId == moveId else { throw FundingMoveValidation.invalid }
+        return result
+    }
+
+    /// Check the action first with `FundingAnyMoveQuote.check(_:)`. `legIndex`
+    /// must be the leg waiting now; any other is `409 ATLAS_REQUEST_STALE`.
+    /// Relays the user's signature of the leg `ownerAction` names, over its
+    /// `typedData`. Arca checks it, runs the leg, and answers with the move as
+    /// it stands; the next leg that needs a signature shows as the new
+    /// `ownerAction`. Never retried: after a timeout, read the move.
+    public func submitFundingV9MoveLegSignature(_ moveId: String, legIndex: Int, signature: String) async throws -> FundingMoveAdmission {
+        try Self.validateFundingMoveId(moveId)
+        guard legIndex >= 0, !signature.isEmpty else { throw FundingMoveValidation.invalid }
+        struct Body: Encodable { let realmId: String; let legIndex: Int; let signature: String }
+        let result: FundingMoveAdmission = try await client.postOnce("/custody/v9/funding/moves/\(moveId)/signature",
+            body: Body(realmId: realm, legIndex: legIndex, signature: signature))
+        guard result.operation.operationId == moveId else { throw FundingMoveValidation.invalid }
+        return result
+    }
+
+    private struct AnyMoveBody: Encodable {
+        let realmId: String; let requestId: String; let ends = "any"; let from: FundingMoveEnd; let to: FundingMoveEnd
+        let amountRaw: String; let feeRaw: String; let quoteExpiresAt: Int64; let backOf: String?
+        init(realm: String, _ r: FundingAnyMoveRequest) {
+            realmId = realm; requestId = r.requestId; from = r.from; to = r.to
+            amountRaw = r.amountRaw; feeRaw = r.feeRaw; quoteExpiresAt = r.quoteExpiresAt; backOf = r.backOf
+        }
+    }
+
     private static func validateFundingMoveId(_ id: String) throws {
         guard !id.isEmpty, id != ".", id != "..", !id.contains(where: { "/\\?#%".contains($0) }),
               !id.unicodeScalars.contains(where: CharacterSet.whitespacesAndNewlines.union(.controlCharacters).contains) else {

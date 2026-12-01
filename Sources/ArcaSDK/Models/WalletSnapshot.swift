@@ -580,6 +580,15 @@ public struct WalletFundingOperation: Codable, Equatable, Sendable, Identifiable
     public let deferredActivationFeeRaw: String?
     public let deferredActivationFeeState: String?
     public let deferredActivationFeeTrigger: String?
+    /// A move between any two ends (moves contract revision 11), listed once
+    /// here whatever its ends, exactly as its admission carries it (`legs`,
+    /// `restsIn`). The owner action is not in the snapshot: at stage
+    /// `waiting_for_signature`, read it with `getFundingV9Move`.
+    public let move: FundingMoveState?
+    /// The waiting leg's owner action, should the snapshot carry it. Contract
+    /// revision 11 leaves it out; when nil at `waiting_for_signature`, read
+    /// `getFundingV9Move`.
+    public let ownerAction: AtlasOwnerAction?
 
     public init(operationId: String, requestId: String? = nil, kind: String, stage: String, status: String,
                 attention: String? = nil, error: String? = nil, safeToReviewAgain: Bool = false,
@@ -592,7 +601,8 @@ public struct WalletFundingOperation: Codable, Equatable, Sendable, Identifiable
                 createdAt: String = "", origin: String? = nil, source: WalletDepositSource? = nil,
                 arrival: WalletDepositArrival? = nil, expiresAt: Int64? = nil, sweepOperationId: String? = nil,
                 deferredActivationFeeRaw: String? = nil, deferredActivationFeeState: String? = nil,
-                deferredActivationFeeTrigger: String? = nil) {
+                deferredActivationFeeTrigger: String? = nil, move: FundingMoveState? = nil,
+                ownerAction: AtlasOwnerAction? = nil) {
         self.operationId = operationId
         self.requestId = requestId
         self.kind = kind
@@ -630,6 +640,8 @@ public struct WalletFundingOperation: Codable, Equatable, Sendable, Identifiable
         self.deferredActivationFeeRaw = deferredActivationFeeRaw
         self.deferredActivationFeeState = deferredActivationFeeState
         self.deferredActivationFeeTrigger = deferredActivationFeeTrigger
+        self.move = move
+        self.ownerAction = ownerAction
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -637,7 +649,7 @@ public struct WalletFundingOperation: Codable, Equatable, Sendable, Identifiable
         case amountMicro, arrivesMicro, debitMicro, activationFeeMicro, networkFeeMicro, actualDebitMicro, actualNetworkFeeMicro
         case from, to, steps, debitBooked, creditBooked, cashLeg, setupOperationId, setupDeadline, setupState, consent
         case requirements, settlement, txHash, createdAt, origin, source, arrival, expiresAt, sweepOperationId
-        case deferredActivationFeeRaw, deferredActivationFeeState, deferredActivationFeeTrigger
+        case deferredActivationFeeRaw, deferredActivationFeeState, deferredActivationFeeTrigger, move, ownerAction
     }
 
     public init(from decoder: Decoder) throws {
@@ -679,6 +691,8 @@ public struct WalletFundingOperation: Codable, Equatable, Sendable, Identifiable
         deferredActivationFeeRaw = try c.decodeIfPresent(String.self, forKey: .deferredActivationFeeRaw)
         deferredActivationFeeState = try c.decodeIfPresent(String.self, forKey: .deferredActivationFeeState)
         deferredActivationFeeTrigger = try c.decodeIfPresent(String.self, forKey: .deferredActivationFeeTrigger)
+        move = try c.decodeIfPresent(FundingMoveState.self, forKey: .move)
+        ownerAction = try c.decodeIfPresent(AtlasOwnerAction.self, forKey: .ownerAction)
     }
 
     /// Whether the operation has reached a terminal status.
@@ -876,7 +890,9 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
     /// The routes between the owner's two Cash accounts (the crossing), one
     /// row per direction. Advisory: the quote is the authority. Nil while the
     /// crossing is not offered. ATLAS is not available yet.
-    public let cashRoutes: [WalletCashRoutePreview]?
+    @available(*, deprecated, message: "Withdrawn by moves contract revision 11: use quoteFundingV9AnyMove")
+    public var cashRoutes: [WalletCashRoutePreview]? { cashRoutesValue }
+    private let cashRoutesValue: [WalletCashRoutePreview]?
     public let accounts: [WalletTradingAccount]
     public let moving: [WalletMoving]
     public let operations: [WalletFundingOperation]
@@ -893,7 +909,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
     public let composedAt: String
 
     private enum CodingKeys: String, CodingKey {
-        case schema, realmId, ownerAddress, arcaPath, boundaryId, cash, cashTarget, cashAccount, cashBalances, atlas, usdTotals, cashRoutes, accounts, moving
+        case schema, realmId, ownerAddress, arcaPath, boundaryId, cash, cashTarget, cashAccount, cashBalances, atlas, usdTotals, cashRoutesValue = "cashRoutes", accounts, moving
         case operations, atlasOperations, totals, accounting, attention, watermark, composedAt
         case atlasOperationsTruncatedValue = "atlasOperationsTruncated"
     }
@@ -906,7 +922,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
                 cashBalances: [WalletCashBalance]? = nil, atlas: WalletAtlas? = nil, usdTotals: WalletUSDTotals? = nil,
                 atlasOperations: [FundingMoveOperation]? = nil, atlasOperationsTruncated: Bool = false,
                 cashRoutes: [WalletCashRoutePreview]? = nil) {
-        self.cashRoutes = cashRoutes
+        self.cashRoutesValue = cashRoutes
         self.schema = schema
         self.realmId = realmId
         self.ownerAddress = ownerAddress
@@ -943,7 +959,7 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
         cashBalances = try c.decodeIfPresent([WalletCashBalance].self, forKey: .cashBalances)
         atlas = try c.decodeIfPresent(WalletAtlas.self, forKey: .atlas)
         usdTotals = try c.decodeIfPresent(WalletUSDTotals.self, forKey: .usdTotals)
-        cashRoutes = try c.decodeIfPresent([WalletCashRoutePreview].self, forKey: .cashRoutes)
+        cashRoutesValue = try c.decodeIfPresent([WalletCashRoutePreview].self, forKey: .cashRoutesValue)
         accounts = try c.decodeIfPresent([WalletTradingAccount].self, forKey: .accounts) ?? []
         moving = try c.decodeIfPresent([WalletMoving].self, forKey: .moving) ?? []
         operations = try c.decodeIfPresent([WalletFundingOperation].self, forKey: .operations) ?? []
@@ -987,6 +1003,11 @@ public struct WalletSnapshot: Codable, Equatable, Sendable {
 /// token refresh). Raw amounts are micro-units of `currencyIn`; `routeMax*`
 /// are `""` when never read, and the maximum is not current after
 /// `routeMaxStaleAt`.
+///
+/// Deprecated: withdrawn for new apps by moves contract revision 11. A move
+/// between any two ends (`quoteFundingV9AnyMove`) never names a route between
+/// the Cash sides; this stays served, unchanged, until revision 10 apps have
+/// moved, then it is removed.
 public struct WalletCashRoutePreview: Codable, Equatable, Sendable {
     public let route: String
     public let direction: String

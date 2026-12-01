@@ -178,9 +178,27 @@ public struct FundingMoveQuote: Codable, Equatable, Sendable {
 /// The exact typed document and request echo to verify before the user signs.
 /// Reading or admitting a move never invokes a signing provider.
 public struct AtlasOwnerAction: Codable, Equatable, Sendable {
+    /// `.null` on a leg of a move between any two ends, which carries no request.
     public let request: JSONValue
     public let typedData: JSONValue
     public let notice: String?
+    /// The leg of a move between any two ends (moves contract revision 11)
+    /// this signature answers; `nil` on the other moves. Its `typedData` is
+    /// what that leg's signer signs: a V9 Move, the transfer service's
+    /// SendAsset, or an ATLAS transfer. Answer with `submitFundingV9MoveLegSignature`.
+    public let legIndex: Int?
+    /// On a leg's owner action: that leg's expected document from the quote
+    /// (check it with `FundingAnyMoveQuote.check(_:)`).
+    public let expect: FundingMoveLegExpect?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        request = try c.decodeIfPresent(JSONValue.self, forKey: .request) ?? .null
+        typedData = try c.decodeIfPresent(JSONValue.self, forKey: .typedData) ?? .null
+        notice = try c.decodeIfPresent(String.self, forKey: .notice)
+        legIndex = try c.decodeIfPresent(Int.self, forKey: .legIndex)
+        expect = try c.decodeIfPresent(FundingMoveLegExpect.self, forKey: .expect)
+    }
 }
 
 public struct AtlasMoveEnd: Codable, Equatable, Sendable {
@@ -236,6 +254,59 @@ public struct FundingMoveState: Codable, Equatable, Sendable {
     public let deferredActivationFeeState: String?
     public let deferredActivationFeeTrigger: String?
     public let atlas: AtlasMoveState?
+    /// A move between any two ends (moves contract revision 11) carries these
+    /// instead of `route` (then `""`), the activation fields and `steps`. Its
+    /// `from` and `to` are end objects (`{kind, venue, arcaId}`); read them
+    /// with `fromEnd` and `toEnd`. `legs` lists its steps in order; `restsIn`
+    /// is set once it is stopped.
+    public let fee: FundingMoveFee?
+    public let typicalSeconds: Int64?
+    public let maxSeconds: Int64?
+    public let legs: [FundingMoveLeg]?
+    public let restsIn: FundingMoveRestsIn?
+    /// On a Move back: the stopped move it moves back.
+    public let backOf: String?
+    /// On a stopped move once it was moved back: the move that did.
+    public let movedBackBy: String?
+
+    /// A move between any two ends' source and destination, `nil` on the other moves.
+    public var fromEnd: FundingMoveEnd? { FundingMoveEnd(from) }
+    public var toEnd: FundingMoveEnd? { FundingMoveEnd(to) }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        route = try c.decodeIfPresent(String.self, forKey: .route) ?? ""
+        from = try c.decodeIfPresent(JSONValue.self, forKey: .from)
+        to = try c.decodeIfPresent(JSONValue.self, forKey: .to)
+        amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
+        activationFeeRaw = try c.decodeIfPresent(String.self, forKey: .activationFeeRaw)
+        networkFeeRaw = try c.decodeIfPresent(String.self, forKey: .networkFeeRaw)
+        debitRaw = try c.decodeIfPresent(String.self, forKey: .debitRaw) ?? ""
+        actualDebitRaw = try c.decodeIfPresent(String.self, forKey: .actualDebitRaw)
+        actualNetworkFeeRaw = try c.decodeIfPresent(String.self, forKey: .actualNetworkFeeRaw)
+        fromActivation = try c.decodeIfPresent(String.self, forKey: .fromActivation)
+        toActivation = try c.decodeIfPresent(String.self, forKey: .toActivation)
+        fromActivationAfter = try c.decodeIfPresent(String.self, forKey: .fromActivationAfter)
+        toActivationAfter = try c.decodeIfPresent(String.self, forKey: .toActivationAfter)
+        ref = try c.decodeIfPresent(String.self, forKey: .ref)
+        steps = try c.decodeIfPresent([WalletMoveStep].self, forKey: .steps)
+        debitBooked = try c.decodeIfPresent(Bool.self, forKey: .debitBooked) ?? false
+        creditBooked = try c.decodeIfPresent(Bool.self, forKey: .creditBooked) ?? false
+        setupOperationId = try c.decodeIfPresent(String.self, forKey: .setupOperationId)
+        setupDeadline = try c.decodeIfPresent(Int64.self, forKey: .setupDeadline)
+        consent = try c.decodeIfPresent(WalletMoveConsent.self, forKey: .consent)
+        deferredActivationFeeRaw = try c.decodeIfPresent(String.self, forKey: .deferredActivationFeeRaw)
+        deferredActivationFeeState = try c.decodeIfPresent(String.self, forKey: .deferredActivationFeeState)
+        deferredActivationFeeTrigger = try c.decodeIfPresent(String.self, forKey: .deferredActivationFeeTrigger)
+        atlas = try c.decodeIfPresent(AtlasMoveState.self, forKey: .atlas)
+        fee = try c.decodeIfPresent(FundingMoveFee.self, forKey: .fee)
+        typicalSeconds = try c.decodeIfPresent(Int64.self, forKey: .typicalSeconds)
+        maxSeconds = try c.decodeIfPresent(Int64.self, forKey: .maxSeconds)
+        legs = try c.decodeIfPresent([FundingMoveLeg].self, forKey: .legs)
+        restsIn = try c.decodeIfPresent(FundingMoveRestsIn.self, forKey: .restsIn)
+        backOf = try c.decodeIfPresent(String.self, forKey: .backOf)
+        movedBackBy = try c.decodeIfPresent(String.self, forKey: .movedBackBy)
+    }
 }
 
 /// The funding engine's public operation, distinct from the wallet's legacy
@@ -330,6 +401,30 @@ enum FundingMoveValidation {
     // and lexical order preserve all 255 bits without floating-point loss.
     static func lessThanOrEqual(_ lhs: String, _ rhs: String) -> Bool {
         lhs.count == rhs.count ? lhs <= rhs : lhs.count < rhs.count
+    }
+    /// Sum of two canonical nonnegative integer strings (checked with `raw`).
+    static func add(_ lhs: String, _ rhs: String) -> String? {
+        let a = Array(lhs.utf8.reversed()), b = Array(rhs.utf8.reversed())
+        var out: [UInt8] = [], carry = 0
+        for i in 0..<max(a.count, b.count) {
+            let d = (i < a.count ? Int(a[i]) - 48 : 0) + (i < b.count ? Int(b[i]) - 48 : 0) + carry
+            out.append(UInt8(d % 10 + 48)); carry = d / 10
+        }
+        if carry > 0 { out.append(UInt8(carry + 48)) }
+        return String(bytes: out.reversed(), encoding: .ascii)
+    }
+    /// `lhs - rhs` for canonical nonnegative integer strings with `rhs ≤ lhs`.
+    static func subtract(_ lhs: String, _ rhs: String) -> String? {
+        guard lessThanOrEqual(rhs, lhs) else { return nil }
+        let a = Array(lhs.utf8.reversed()), b = Array(rhs.utf8.reversed())
+        var out: [UInt8] = [], borrow = 0
+        for i in 0..<a.count {
+            var d = Int(a[i]) - 48 - (i < b.count ? Int(b[i]) - 48 : 0) - borrow
+            borrow = d < 0 ? 1 : 0; if d < 0 { d += 10 }
+            out.append(UInt8(d + 48))
+        }
+        while out.count > 1, out.last == 48 { out.removeLast() }
+        return String(bytes: out.reversed(), encoding: .ascii)
     }
     static func path(_ value: String) -> Bool {
         value.hasPrefix("/") && !value.hasSuffix("/") && !value.contains("//") && !value.contains("*") &&
