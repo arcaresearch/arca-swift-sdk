@@ -110,15 +110,17 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
         legs = try c.decodeIfPresent([FundingMoveQuoteLeg].self, forKey: .legs) ?? []
     }
 
-    /// Throws for a quote a signing app must not act on: no legs, legs out of
-    /// order, an unknown signer, a signed leg with no `expect` or of an
-    /// unknown kind, a signature count that is not the signed legs', a leg
+    /// Throws for a quote for a move from `from` that a signing app must not
+    /// act on: no legs, legs out of order, an unknown signer, a signed leg with
+    /// no `expect` or of an unknown kind, a `v9_move` leg whose `expect.from`
+    /// is not the move's source (`arcaId` other than `from`'s, or no
+    /// `localId`), a signature count that is not the signed legs', a leg
     /// sending more than `debitRaw`, and, on the leg that pays the solver, a
     /// destination other than `FundingMoveQuoteLeg.solverAddress`, an
     /// `expect.amountRaw` other than `sendRaw`, or `sendRaw` outside
     /// `amountRaw ≤ sendRaw ≤ debitRaw − fee.oneTimeSetupRaw` (a better price
     /// stays in Cash).
-    public func check() throws {
+    public func check(from source: FundingMoveEnd) throws {
         let v = FundingMoveValidation.self
         guard v.raw(amountRaw), v.raw(debitRaw), v.raw(fee.oneTimeSetupRaw), v.lessThanOrEqual(fee.oneTimeSetupRaw, debitRaw),
               let available = v.subtract(debitRaw, fee.oneTimeSetupRaw), !legs.isEmpty else { throw FundingMoveValidation.invalid }
@@ -128,6 +130,10 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
             if leg.signer == "none" { continue }
             guard ["you", "your ATLAS wallet"].contains(leg.signer), let e = leg.expect, e.isValid else { throw FundingMoveValidation.invalid }
             signed += 1
+            if e.kind == "v9_move" {
+                guard source.kind == "trading", let id = source.arcaId, !id.isEmpty, e.from.arcaId == id,
+                      !e.from.localId.isEmpty else { throw FundingMoveValidation.invalid }
+            }
             if e.kind == "hypercore_send_asset" {
                 guard e.destination == FundingMoveQuoteLeg.solverAddress, e.amountRaw == leg.sendRaw,
                       v.lessThanOrEqual(amountRaw, leg.sendRaw), v.lessThanOrEqual(leg.sendRaw, available) else { throw FundingMoveValidation.invalid }
@@ -136,12 +142,14 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
         guard signed == signatures else { throw FundingMoveValidation.invalid }
     }
 
-    /// Throws for an owner action that is not this reviewed quote's: no
-    /// `legIndex`, a leg the quote does not sign, or an `expect` that differs
-    /// from that leg's. Run it, then check `typedData` against `expect` and
-    /// your own pins, before asking the user to sign.
-    public func check(_ action: AtlasOwnerAction) throws {
-        try check()
+    /// Throws for an owner action that is not this reviewed quote's, for a
+    /// move from `from`: no `legIndex`, a leg the quote does not sign, or an
+    /// `expect` (its `from` included) that differs from that leg's. Run it,
+    /// then check `typedData` against `expect` (and an `atlas_transfer`'s
+    /// `request` against `expect.from.address`) and your own pins, before
+    /// asking the user to sign.
+    public func check(_ action: AtlasOwnerAction, from source: FundingMoveEnd) throws {
+        try check(from: source)
         guard let i = action.legIndex, legs.indices.contains(i), let want = legs[i].expect,
               action.expect == want, action.typedData != .null else { throw FundingMoveValidation.invalid }
     }
@@ -160,7 +168,7 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
               v.lessThanOrEqual(fee.oneTimeSetupRaw, fee.amountRaw),
               let sum = FundingMoveValidation.add(amountRaw, fee.amountRaw), sum == debitRaw else { throw FundingMoveValidation.invalid }
         try FundingMoveEnd.validate(from: from, to: to)
-        try check()
+        try check(from: from)
         return FundingAnyMoveRequest(requestId: requestId, from: from, to: to, amountRaw: amountRaw, feeRaw: fee.amountRaw,
             quoteExpiresAt: expiresAt, backOf: backOf)
     }
@@ -215,16 +223,37 @@ public struct FundingMoveLegExpect: Codable, Equatable, Sendable {
     public let destination: String
     public let token: String
     public let amountRaw: String
+    /// The source the user reviewed (all fields `""` when the server sends none).
+    public let from: FundingMoveLegFrom
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
         destination = try c.decodeIfPresent(String.self, forKey: .destination) ?? ""
         token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
         amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
+        from = try c.decodeIfPresent(FundingMoveLegFrom.self, forKey: .from) ?? FundingMoveLegFrom()
     }
     var isValid: Bool {
         ["v9_move", "hypercore_send_asset", "atlas_transfer"].contains(kind) && !token.isEmpty &&
             FundingMoveValidation.raw(amountRaw) && FundingMoveValidation.address(destination) == destination
+    }
+}
+
+/// A signed leg's source. On a `v9_move`, `arcaId` and `localId`: check the
+/// document's `from.localId` against the local id of the account the app
+/// showed by that `arcaId`. On an `atlas_transfer`, `address`, the paying
+/// account: check it against the prepared request's source. Empty on the
+/// SendAsset, whose source is the signer's own address.
+public struct FundingMoveLegFrom: Codable, Equatable, Sendable {
+    public let arcaId: String
+    public let localId: String
+    public let address: String
+    init() { arcaId = ""; localId = ""; address = "" }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        arcaId = try c.decodeIfPresent(String.self, forKey: .arcaId) ?? ""
+        localId = try c.decodeIfPresent(String.self, forKey: .localId) ?? ""
+        address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
     }
 }
 

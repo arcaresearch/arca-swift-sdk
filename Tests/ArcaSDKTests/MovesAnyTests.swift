@@ -74,7 +74,7 @@ final class MovesAnyTests: XCTestCase {
     }
 
     func testTheSolverLegIsBackstopped() throws {
-        XCTAssertNoThrow(try quote().check())
+        XCTAssertNoThrow(try quote().check(from: hl))
         let edits: [String: (inout [String: Any]) -> Void] = [
             "another solver": { Self.expect(&$0, 1, "destination", "0x3333333333333333333333333333333333333333") },
             "pin in mixed case": { Self.expect(&$0, 1, "destination", "0xB070aee25ce435e3c6cbfd2376639f7e23358ecf") },
@@ -87,10 +87,12 @@ final class MovesAnyTests: XCTestCase {
             "out of order": { Self.leg(&$0, 0) { $0["index"] = 1 } },
             "unknown signer": { Self.leg(&$0, 0) { $0["signer"] = "arca" } },
             "above the debit": { Self.leg(&$0, 0) { $0["sendRaw"] = "11030001" } },
+            "V9 Move from another account": { Self.expect(&$0, 0, "from", ["arcaId": "obj_other", "localId": "0x07"]) },
+            "V9 Move with no local id": { Self.expect(&$0, 0, "from", ["arcaId": "obj_hl"]) },
         ]
         for (name, edit) in edits {
             let q = try quote(edit)
-            XCTAssertThrowsError(try q.check(), name)
+            XCTAssertThrowsError(try q.check(from: hl), name)
             XCTAssertThrowsError(try q.request(requestId: "req", from: hl, to: atlas), name)
         }
     }
@@ -107,7 +109,7 @@ final class MovesAnyTests: XCTestCase {
         let action = try XCTUnwrap(waiting.ownerAction)
         XCTAssertEqual(action.legIndex, 0)
         XCTAssertEqual(action.request, .null)
-        XCTAssertNoThrow(try quote().check(action))
+        XCTAssertNoThrow(try quote().check(action, from: hl))
 
         let stopped = try decode(FundingMoveAdmission.self, "admission-stopped.json")
         XCTAssertEqual(stopped.operation.status, "stopped")
@@ -125,7 +127,7 @@ final class MovesAnyTests: XCTestCase {
         XCTAssertEqual(row.move?.legs?[1].expect?.destination, FundingMoveQuoteLeg.solverAddress)
         let action = try XCTUnwrap(row.ownerAction)
         XCTAssertEqual(action.legIndex, 0)
-        XCTAssertNoThrow(try quote().check(action))
+        XCTAssertNoThrow(try quote().check(action, from: hl))
         let bare = try decode(WalletFundingOperation.self, "wallet-operation.json")
         XCTAssertNil(bare.ownerAction)
         XCTAssertNil(bare.move?.legs?[0].expect)
@@ -137,7 +139,17 @@ final class MovesAnyTests: XCTestCase {
         action["legIndex"] = 1
         object["ownerAction"] = action
         let admission = try JSONDecoder().decode(FundingMoveAdmission.self, from: JSONSerialization.data(withJSONObject: object))
-        XCTAssertThrowsError(try quote().check(admission.ownerAction!))
+        XCTAssertThrowsError(try quote().check(admission.ownerAction!, from: hl))
+        let good = try decode(FundingMoveAdmission.self, "admission-waiting.json").ownerAction!
+        XCTAssertThrowsError(try quote().check(good, from: .trading(venue: "hyperliquid", arcaId: "obj_other")))
+        XCTAssertEqual(good.expect?.from.arcaId, "obj_hl")
+        var swapped = try JSONSerialization.jsonObject(with: Self.data("admission-waiting.json")) as! [String: Any]
+        var swappedAction = swapped["ownerAction"] as! [String: Any]
+        var swappedExpect = swappedAction["expect"] as! [String: Any]
+        swappedExpect["from"] = ["arcaId": "obj_hl", "localId": "0x08"]
+        swappedAction["expect"] = swappedExpect; swapped["ownerAction"] = swappedAction
+        let other = try JSONDecoder().decode(FundingMoveAdmission.self, from: JSONSerialization.data(withJSONObject: swapped))
+        XCTAssertThrowsError(try quote().check(other.ownerAction!, from: hl))
     }
 
     func testARevision10OwnerActionStillDecodes() throws {
@@ -173,7 +185,7 @@ final class MovesAnyTests: XCTestCase {
         XCTAssertEqual(admission.ownerAction?.legIndex, 0)
         _ = try await arca.submitFundingV9MoveLegSignature(id, legIndex: 0, signature: "0xsig")
         _ = try await arca.finishFundingV9Move(id)
-        let back = try q.request(requestId: "req-back", from: .trading(venue: "hyperliquid", arcaId: "obj_hl2"), to: hl, backOf: id)
+        let back = try q.request(requestId: "req-back", from: hl, to: .trading(venue: "hyperliquid", arcaId: "obj_hl2"), backOf: id)
         _ = try await arca.createFundingV9AnyMove(back)
         let retired = try await arca.retireFundingV9AnyMove(request)
         XCTAssertEqual(retired.status, "retired")
