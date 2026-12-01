@@ -207,6 +207,27 @@ final class MovesAnyTests: XCTestCase {
         XCTAssertEqual(later.offers, ["finish", "move_back", "split"])
     }
 
+    func testEverySolverLegIsBounded() throws {
+        XCTAssertEqual(try quote().legs[1].deliverRaw, "10000000")
+        func solver(_ send: String, _ deliver: String?) throws -> FundingAnyMoveQuote {
+            try quote { Self.leg(&$0, 1) { $0["sendRaw"] = send; $0["deliverRaw"] = deliver }; Self.expect(&$0, 1, "amountRaw", send) }
+        }
+        func out(_ send: String, _ deliver: String?) throws -> FundingAnyMoveQuote {
+            try quote {
+                Self.leg(&$0, 2) { $0["sendRaw"] = send; $0["deliverRaw"] = deliver }
+                Self.expect(&$0, 2, "destination", FundingMoveQuoteLeg.atlasServiceAccount); Self.expect(&$0, 2, "amountRaw", send)
+            }
+        }
+        XCTAssertNoThrow(try solver("4000000", "4000000").check(from: hl))
+        XCTAssertNoThrow(try out("10030000", "10000000").check(from: hl))
+        for (name, q) in [("deliver above amount", try solver("10030000", "10000001")), ("send below deliver", try solver("3999999", "4000000")),
+                          ("short send, no deliver", try solver("4000000", nil)), ("deliver not raw", try solver("10030000", "1.5")),
+                          ("ATLAS-out above the debit less setup", try out("10030001", "10000000")),
+                          ("ATLAS-out short, no deliver", try out("9999999", nil))] {
+            XCTAssertThrowsError(try q.check(from: hl), name)
+        }
+    }
+
     // MARK: routes
 
     private func sdk() throws -> Arca {

@@ -123,11 +123,13 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
     /// is not the move's source (`arcaId` other than `from`'s, or no
     /// `localId`), an `expectedRaw` below `amountRaw`, a signature count
     /// (an `enableTradingFirst` leg counting twice) that is not the signed legs', a leg
-    /// sending more than `debitRaw`, and, on the leg that pays the solver, a
-    /// destination other than `FundingMoveQuoteLeg.solverAddress`, an
-    /// `expect.amountRaw` other than `sendRaw`, or `sendRaw` outside
-    /// `amountRaw ≤ sendRaw ≤ debitRaw − fee.oneTimeSetupRaw` (a better price
-    /// stays in Cash).
+    /// sending more than `debitRaw`, a SendAsset paying anyone but
+    /// `FundingMoveQuoteLeg.solverAddress` or with an `expect.amountRaw` other
+    /// than `sendRaw`, and, on every leg that pays the solver (the SendAsset,
+    /// and an `atlas_transfer` to `FundingMoveQuoteLeg.atlasServiceAccount`), a
+    /// `deliverRaw` above `amountRaw` or `sendRaw` outside `deliverRaw ≤
+    /// sendRaw ≤ debitRaw − fee.oneTimeSetupRaw`. With no `deliverRaw` the leg
+    /// must deliver `amountRaw` (a better price stays in Cash).
     public func check(from source: FundingMoveEnd) throws {
         let v = FundingMoveValidation.self
         guard v.raw(amountRaw), v.raw(debitRaw), v.raw(fee.oneTimeSetupRaw), v.lessThanOrEqual(fee.oneTimeSetupRaw, debitRaw),
@@ -144,8 +146,15 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
                       !e.from.localId.isEmpty else { throw FundingMoveValidation.invalid }
             }
             if e.kind == "hypercore_send_asset" {
-                guard e.destination == FundingMoveQuoteLeg.solverAddress, e.amountRaw == leg.sendRaw,
-                      v.lessThanOrEqual(amountRaw, leg.sendRaw), v.lessThanOrEqual(leg.sendRaw, available) else { throw FundingMoveValidation.invalid }
+                guard e.destination == FundingMoveQuoteLeg.solverAddress, e.amountRaw == leg.sendRaw else { throw FundingMoveValidation.invalid }
+            }
+            if e.kind == "hypercore_send_asset" || (e.kind == "atlas_transfer" && e.destination == FundingMoveQuoteLeg.atlasServiceAccount) {
+                var deliver = amountRaw
+                if let d = leg.deliverRaw, !d.isEmpty {
+                    guard v.raw(d), v.lessThanOrEqual(d, amountRaw) else { throw FundingMoveValidation.invalid }
+                    deliver = d
+                }
+                guard v.lessThanOrEqual(deliver, leg.sendRaw), v.lessThanOrEqual(leg.sendRaw, available) else { throw FundingMoveValidation.invalid }
             }
         }
         guard signed == signatures else { throw FundingMoveValidation.invalid }
@@ -227,6 +236,11 @@ public struct FundingMoveQuoteLeg: Codable, Equatable, Sendable {
     public let signer: String
     public let sendRaw: String
     public let expect: FundingMoveLegExpect?
+    /// Present on a leg that pays the transfer service's solver (the
+    /// SendAsset, and the ATLAS transfer to the service's account): what it
+    /// must deliver, micro-USD. The whole `amountRaw`, or on Cash to a
+    /// Hyperliquid account only the shortfall drawn from ATLAS.
+    public let deliverRaw: String?
     /// A new ATLAS wallet signs the transfer service's Enable Trading on this
     /// leg before its SendAsset: two owner actions in turn on the same leg
     /// index, both counted in `signatures`.
@@ -249,6 +263,7 @@ public struct FundingMoveQuoteLeg: Codable, Equatable, Sendable {
         sendRaw = try c.decodeIfPresent(String.self, forKey: .sendRaw) ?? ""
         expect = try c.decodeIfPresent(FundingMoveLegExpect.self, forKey: .expect)
         enableTradingFirst = try c.decodeIfPresent(Bool.self, forKey: .enableTradingFirst) ?? false
+        deliverRaw = try c.decodeIfPresent(String.self, forKey: .deliverRaw)
     }
 }
 
