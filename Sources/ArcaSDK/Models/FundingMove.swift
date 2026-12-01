@@ -178,7 +178,8 @@ public struct FundingMoveQuote: Codable, Equatable, Sendable {
 /// The exact typed document and request echo to verify before the user signs.
 /// Reading or admitting a move never invokes a signing provider.
 public struct AtlasOwnerAction: Codable, Equatable, Sendable {
-    /// `.null` on a leg of a move between any two ends, which carries no request.
+    /// On a leg of a move between any two ends: present on an `atlas_transfer`
+    /// leg (verify the pair as for any ATLAS move), `.null` on the others.
     public let request: JSONValue
     public let typedData: JSONValue
     public let notice: String?
