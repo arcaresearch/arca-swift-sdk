@@ -162,8 +162,9 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
 
     /// Throws for an owner action that is not this reviewed quote's, for a
     /// move from `from`: no `legIndex`, a leg the quote does not sign, or an
-    /// `expect` (its `from` included) that differs from that leg's, a
-    /// `document` other than that `expect`'s kind, or an `atlas_transfer` with
+    /// `expect` (its `from` included) that differs from that leg's other than
+    /// by a lower `amountRaw` (after a short credit later legs move only what
+    /// arrived, never more), a `document` other than that `expect`'s kind, or an `atlas_transfer` with
     /// no `request` (the transfer service submits it) paying anyone but
     /// `FundingMoveQuoteLeg.atlasServiceAccount`. An `atlas_enable_trading`
     /// action is accepted only on a leg marked `enableTradingFirst`, with
@@ -183,7 +184,7 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
             guard legs[i].enableTradingFirst, present(action.request), present(action.typedData) else { throw FundingMoveValidation.invalid }
             return
         }
-        guard let want = legs[i].expect, action.expect == want, present(action.typedData),
+        guard let want = legs[i].expect, let got = action.expect, got.isAtMost(want), present(action.typedData),
               action.document == nil || action.document == want.kind else { throw FundingMoveValidation.invalid }
         if want.kind == "atlas_transfer", !present(action.request), want.destination != FundingMoveQuoteLeg.atlasServiceAccount {
             throw FundingMoveValidation.invalid
@@ -286,6 +287,13 @@ public struct FundingMoveLegExpect: Codable, Equatable, Sendable {
         amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
         from = try c.decodeIfPresent(FundingMoveLegFrom.self, forKey: .from) ?? FundingMoveLegFrom()
     }
+    /// Equal to `reviewed` except that `amountRaw` may be lower (not zero), never higher.
+    func isAtMost(_ reviewed: FundingMoveLegExpect) -> Bool {
+        let v = FundingMoveValidation.self
+        return kind == reviewed.kind && destination == reviewed.destination && token == reviewed.token && from == reviewed.from &&
+            v.raw(amountRaw) && amountRaw != "0" && v.raw(reviewed.amountRaw) && v.lessThanOrEqual(amountRaw, reviewed.amountRaw)
+    }
+
     var isValid: Bool {
         ["v9_move", "hypercore_send_asset", "atlas_transfer"].contains(kind) && !token.isEmpty &&
             FundingMoveValidation.raw(amountRaw) && FundingMoveValidation.address(destination) == destination

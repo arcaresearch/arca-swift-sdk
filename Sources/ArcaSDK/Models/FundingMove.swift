@@ -286,6 +286,9 @@ public struct FundingMoveState: Codable, Equatable, Sendable {
     /// address. `nil` when absent: the move offers nothing, never both. Treat
     /// a value you do not know as not offered.
     public let offers: [String]?
+    /// On a completed move: what the destination received, `amountRaw` or up
+    /// to 1% less when the transfer service delivered short. Show it.
+    public let deliveredRaw: String?
 
     /// A move between any two ends' source and destination, `nil` on the other moves.
     public var fromEnd: FundingMoveEnd? { FundingMoveEnd(from) }
@@ -325,6 +328,7 @@ public struct FundingMoveState: Codable, Equatable, Sendable {
         backOf = try c.decodeIfPresent(String.self, forKey: .backOf)
         movedBackBy = try c.decodeIfPresent(String.self, forKey: .movedBackBy)
         offers = try c.decodeIfPresent([String].self, forKey: .offers)
+        deliveredRaw = try c.decodeIfPresent(String.self, forKey: .deliveredRaw)
     }
 }
 

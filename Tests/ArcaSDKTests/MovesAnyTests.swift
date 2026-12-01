@@ -228,6 +228,24 @@ final class MovesAnyTests: XCTestCase {
         }
     }
 
+    func testAShortCreditDeliveredAndALowerExpect() throws {
+        XCTAssertEqual(try decode(FundingMoveAdmission.self, "admission-completed.json").operation.move?.deliveredRaw, "9950000")
+        XCTAssertNil(try decode(FundingMoveAdmission.self, "admission-waiting.json").operation.move?.deliveredRaw)
+        func action(amount: String, destination: String? = nil) throws -> AtlasOwnerAction {
+            var object = try JSONSerialization.jsonObject(with: Self.data("admission-waiting.json")) as! [String: Any]
+            var a = object["ownerAction"] as! [String: Any]
+            var e = a["expect"] as! [String: Any]
+            e["amountRaw"] = amount
+            if let destination { e["destination"] = destination }
+            a["expect"] = e; object["ownerAction"] = a
+            return try JSONDecoder().decode(FundingMoveAdmission.self, from: JSONSerialization.data(withJSONObject: object)).ownerAction!
+        }
+        let q = try quote()
+        XCTAssertNoThrow(try q.check(action(amount: "9980000"), from: hl))
+        for amount in ["10030001", "0", "", "9.5"] { XCTAssertThrowsError(try q.check(action(amount: amount), from: hl), amount) }
+        XCTAssertThrowsError(try q.check(action(amount: "9980000", destination: "0x3333333333333333333333333333333333333333"), from: hl))
+    }
+
     // MARK: routes
 
     private func sdk() throws -> Arca {
