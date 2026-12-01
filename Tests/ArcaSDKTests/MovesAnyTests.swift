@@ -199,6 +199,14 @@ final class MovesAnyTests: XCTestCase {
         object["ownerAction"] = nil
     }
 
+    func testAStoppedMoveSaysWhatItOffers() throws {
+        XCTAssertEqual(try decode(FundingMoveAdmission.self, "admission-stopped.json").operation.move?.offers, ["finish"])
+        XCTAssertNil(try decode(FundingMoveAdmission.self, "admission-waiting.json").operation.move?.offers)
+        XCTAssertEqual(try decode(WalletFundingOperation.self, "wallet-operation.json").move?.offers, ["finish"])
+        let later = try JSONDecoder().decode(FundingMoveState.self, from: Data(#"{"offers":["finish","move_back","split"]}"#.utf8))
+        XCTAssertEqual(later.offers, ["finish", "move_back", "split"])
+    }
+
     // MARK: routes
 
     private func sdk() throws -> Arca {

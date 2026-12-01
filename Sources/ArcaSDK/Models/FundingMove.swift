@@ -280,6 +280,12 @@ public struct FundingMoveState: Codable, Equatable, Sendable {
     public let backOf: String?
     /// On a stopped move once it was moved back: the move that did.
     public let movedBackBy: String?
+    /// What a stopped move that has not been moved back offers: `finish`
+    /// (`finishFundingV9Move`) and `move_back` (a new move with `backOf`).
+    /// `["finish"]` alone while the money rests in the owner's own HyperCore
+    /// address. `nil` when absent: the move offers nothing, never both. Treat
+    /// a value you do not know as not offered.
+    public let offers: [String]?
 
     /// A move between any two ends' source and destination, `nil` on the other moves.
     public var fromEnd: FundingMoveEnd? { FundingMoveEnd(from) }
@@ -318,6 +324,7 @@ public struct FundingMoveState: Codable, Equatable, Sendable {
         restsIn = try c.decodeIfPresent(FundingMoveRestsIn.self, forKey: .restsIn)
         backOf = try c.decodeIfPresent(String.self, forKey: .backOf)
         movedBackBy = try c.decodeIfPresent(String.self, forKey: .movedBackBy)
+        offers = try c.decodeIfPresent([String].self, forKey: .offers)
     }
 }
 
