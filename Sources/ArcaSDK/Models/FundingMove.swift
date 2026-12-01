@@ -179,7 +179,8 @@ public struct FundingMoveQuote: Codable, Equatable, Sendable {
 /// Reading or admitting a move never invokes a signing provider.
 public struct AtlasOwnerAction: Codable, Equatable, Sendable {
     /// On a leg of a move between any two ends: present on an `atlas_transfer`
-    /// leg (verify the pair as for any ATLAS move), `.null` on the others.
+    /// Arca relays (verify the pair as for any ATLAS move) and on Enable
+    /// Trading, `.null` otherwise.
     public let request: JSONValue
     public let typedData: JSONValue
     public let notice: String?
@@ -191,6 +192,14 @@ public struct AtlasOwnerAction: Codable, Equatable, Sendable {
     /// On a leg's owner action: that leg's expected document from the quote
     /// (check it with `FundingAnyMoveQuote.check(_:)`).
     public let expect: FundingMoveLegExpect?
+    /// On a leg's owner action: what is signed (`v9_move`,
+    /// `hypercore_send_asset`, `atlas_transfer`, or `atlas_enable_trading`, a
+    /// new ATLAS wallet's Enable Trading on the same leg, with `request` and
+    /// no `expect`).
+    public let document: String?
+    /// On a leg's owner action: the Unix second after which Arca no longer
+    /// accepts the signature (409 `ATLAS_REQUEST_STALE`; read the move again).
+    public let expiresAt: Int64?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -199,6 +208,8 @@ public struct AtlasOwnerAction: Codable, Equatable, Sendable {
         notice = try c.decodeIfPresent(String.self, forKey: .notice)
         legIndex = try c.decodeIfPresent(Int.self, forKey: .legIndex)
         expect = try c.decodeIfPresent(FundingMoveLegExpect.self, forKey: .expect)
+        document = try c.decodeIfPresent(String.self, forKey: .document)
+        expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt)
     }
 }
 

@@ -158,6 +158,47 @@ final class MovesAnyTests: XCTestCase {
         XCTAssertNotEqual(action.request, .null)
     }
 
+    func testExpectedAmountEnableTradingAndServiceTransfers() throws {
+        let q = try quote()
+        XCTAssertEqual(q.expectedRaw, "10000000")
+        XCTAssertThrowsError(try quote { $0["expectedRaw"] = "9999999" }.check(from: hl))
+        let fresh3 = try quote { Self.leg(&$0, 1) { $0["enableTradingFirst"] = true } }
+        XCTAssertTrue(fresh3.legs[1].enableTradingFirst)
+        XCTAssertThrowsError(try fresh3.check(from: hl))
+        let fresh = try quote { Self.leg(&$0, 1) { $0["enableTradingFirst"] = true }; $0["signatures"] = 4 }
+        XCTAssertNoThrow(try fresh.check(from: hl))
+
+        func action(_ object: [String: Any]) throws -> AtlasOwnerAction {
+            try JSONDecoder().decode(AtlasOwnerAction.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let enable: [String: Any] = ["legIndex": 1, "document": "atlas_enable_trading", "request": ["action": "enableTrading"],
+                                     "typedData": ["primaryType": "X"], "expiresAt": 1796001750]
+        XCTAssertNoThrow(try fresh.check(action(enable), from: hl))
+        XCTAssertThrowsError(try q.check(action(enable), from: hl))
+        var noRequest = enable; noRequest["request"] = nil
+        XCTAssertThrowsError(try fresh.check(action(noRequest), from: hl))
+
+        let waiting = try decode(FundingMoveAdmission.self, "admission-waiting.json").ownerAction!
+        XCTAssertEqual(waiting.document, "v9_move")
+        XCTAssertEqual(waiting.expiresAt, 1796001750)
+        var object = try JSONSerialization.jsonObject(with: Self.data("admission-waiting.json")) as! [String: Any]
+        var wrong = object["ownerAction"] as! [String: Any]
+        wrong["document"] = "atlas_transfer"
+        XCTAssertThrowsError(try q.check(action(wrong), from: hl))
+
+        let quoteObject = try JSONSerialization.jsonObject(with: Self.data("quote.json")) as! [String: Any]
+        let leg2Expect = (quoteObject["legs"] as! [[String: Any]])[2]["expect"] as! [String: Any]
+        var relayed: [String: Any] = ["legIndex": 2, "document": "atlas_transfer", "expect": leg2Expect, "typedData": ["primaryType": "AtlasTransaction"]]
+        XCTAssertThrowsError(try q.check(action(relayed), from: hl))
+        relayed["request"] = ["action": "transfer"]
+        XCTAssertNoThrow(try q.check(action(relayed), from: hl))
+        let service = try quote { Self.expect(&$0, 2, "destination", FundingMoveQuoteLeg.atlasServiceAccount) }
+        var serviceExpect = leg2Expect; serviceExpect["destination"] = FundingMoveQuoteLeg.atlasServiceAccount
+        let submitted: [String: Any] = ["legIndex": 2, "document": "atlas_transfer", "expect": serviceExpect, "typedData": ["primaryType": "AtlasTransaction"]]
+        XCTAssertNoThrow(try service.check(action(submitted), from: hl))
+        object["ownerAction"] = nil
+    }
+
     // MARK: routes
 
     private func sdk() throws -> Arca {

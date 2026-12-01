@@ -82,7 +82,13 @@ public struct FundingAnyMoveQuoteRequest: Encodable, Equatable, Sendable {
 /// over the whole move. `debitRaw` is what leaves the source: `amountRaw +
 /// fee.amountRaw`. A field an older server omits reads as `""` or 0.
 public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
+    /// Exactly what the destination receives when Arca's own transfer ends the
+    /// move; at least this when a solver's delivery ends it (ATLAS to a
+    /// Hyperliquid account), which then delivers up to `expectedRaw`.
     public let amountRaw: String
+    /// What the destination is expected to receive; equals `amountRaw` when
+    /// Arca's own transfer ends the move. `""` from an older server.
+    public let expectedRaw: String
     public let currency: String
     public let fee: FundingMoveFee
     public let debitRaw: String
@@ -98,6 +104,7 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
+        expectedRaw = try c.decodeIfPresent(String.self, forKey: .expectedRaw) ?? ""
         currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? ""
         fee = try c.decodeIfPresent(FundingMoveFee.self, forKey: .fee) ?? FundingMoveFee(amountRaw: "", oneTimeSetupRaw: "")
         debitRaw = try c.decodeIfPresent(String.self, forKey: .debitRaw) ?? ""
@@ -114,7 +121,8 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
     /// act on: no legs, legs out of order, an unknown signer, a signed leg with
     /// no `expect` or of an unknown kind, a `v9_move` leg whose `expect.from`
     /// is not the move's source (`arcaId` other than `from`'s, or no
-    /// `localId`), a signature count that is not the signed legs', a leg
+    /// `localId`), an `expectedRaw` below `amountRaw`, a signature count
+    /// (an `enableTradingFirst` leg counting twice) that is not the signed legs', a leg
     /// sending more than `debitRaw`, and, on the leg that pays the solver, a
     /// destination other than `FundingMoveQuoteLeg.solverAddress`, an
     /// `expect.amountRaw` other than `sendRaw`, or `sendRaw` outside
@@ -123,13 +131,14 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
     public func check(from source: FundingMoveEnd) throws {
         let v = FundingMoveValidation.self
         guard v.raw(amountRaw), v.raw(debitRaw), v.raw(fee.oneTimeSetupRaw), v.lessThanOrEqual(fee.oneTimeSetupRaw, debitRaw),
-              let available = v.subtract(debitRaw, fee.oneTimeSetupRaw), !legs.isEmpty else { throw FundingMoveValidation.invalid }
+              let available = v.subtract(debitRaw, fee.oneTimeSetupRaw), !legs.isEmpty,
+              expectedRaw.isEmpty || (v.raw(expectedRaw) && v.lessThanOrEqual(amountRaw, expectedRaw)) else { throw FundingMoveValidation.invalid }
         var signed = 0
         for (i, leg) in legs.enumerated() {
             guard leg.index == i, v.raw(leg.sendRaw), v.lessThanOrEqual(leg.sendRaw, debitRaw) else { throw FundingMoveValidation.invalid }
             if leg.signer == "none" { continue }
             guard ["you", "your ATLAS wallet"].contains(leg.signer), let e = leg.expect, e.isValid else { throw FundingMoveValidation.invalid }
-            signed += 1
+            signed += leg.enableTradingFirst ? 2 : 1
             if e.kind == "v9_move" {
                 guard source.kind == "trading", let id = source.arcaId, !id.isEmpty, e.from.arcaId == id,
                       !e.from.localId.isEmpty else { throw FundingMoveValidation.invalid }
@@ -144,14 +153,32 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
 
     /// Throws for an owner action that is not this reviewed quote's, for a
     /// move from `from`: no `legIndex`, a leg the quote does not sign, or an
-    /// `expect` (its `from` included) that differs from that leg's. Run it,
-    /// then check `typedData` against `expect` (and an `atlas_transfer`'s
-    /// `request` against `expect.from.address`) and your own pins, before
-    /// asking the user to sign.
+    /// `expect` (its `from` included) that differs from that leg's, a
+    /// `document` other than that `expect`'s kind, or an `atlas_transfer` with
+    /// no `request` (the transfer service submits it) paying anyone but
+    /// `FundingMoveQuoteLeg.atlasServiceAccount`. An `atlas_enable_trading`
+    /// action is accepted only on a leg marked `enableTradingFirst`, with
+    /// `request` and `typedData`; check it with your existing Enable Trading
+    /// check. Run it, then check `typedData` against `expect` (and an
+    /// `atlas_transfer`'s `request` against `expect.from.address`) and your
+    /// own pins, before asking the user to sign.
     public func check(_ action: AtlasOwnerAction, from source: FundingMoveEnd) throws {
         try check(from: source)
-        guard let i = action.legIndex, legs.indices.contains(i), let want = legs[i].expect,
-              action.expect == want, action.typedData != .null else { throw FundingMoveValidation.invalid }
+        func present(_ v: JSONValue) -> Bool {
+            if case .null = v { return false }
+            if case .object(let o) = v, o.isEmpty { return false }
+            return true
+        }
+        guard let i = action.legIndex, legs.indices.contains(i) else { throw FundingMoveValidation.invalid }
+        if action.document == "atlas_enable_trading" {
+            guard legs[i].enableTradingFirst, present(action.request), present(action.typedData) else { throw FundingMoveValidation.invalid }
+            return
+        }
+        guard let want = legs[i].expect, action.expect == want, present(action.typedData),
+              action.document == nil || action.document == want.kind else { throw FundingMoveValidation.invalid }
+        if want.kind == "atlas_transfer", !present(action.request), want.destination != FundingMoveQuoteLeg.atlasServiceAccount {
+            throw FundingMoveValidation.invalid
+        }
     }
 
     /// Copies the reviewed terms into a request between the same two ends.
@@ -200,6 +227,16 @@ public struct FundingMoveQuoteLeg: Codable, Equatable, Sendable {
     public let signer: String
     public let sendRaw: String
     public let expect: FundingMoveLegExpect?
+    /// A new ATLAS wallet signs the transfer service's Enable Trading on this
+    /// leg before its SendAsset: two owner actions in turn on the same leg
+    /// index, both counted in `signatures`.
+    public let enableTradingFirst: Bool
+    /// The transfer service's ATLAS account, the only recipient of an ATLAS
+    /// transfer out of Main that the service submits itself (whose owner
+    /// action has no `request`). Signing registry revision 7,
+    /// `atlasServiceTransfers[].toAccounts`. Equal to the solver today but a
+    /// separate pin, so the two can diverge.
+    public static let atlasServiceAccount = "0xb070aee25ce435e3c6cbfd2376639f7e23358ecf"
     /// The transfer service's HyperCore solver, the only destination a
     /// `hypercore_send_asset` leg may pay (moves contract revision 11, read
     /// 2026-11-30). Arca pins it too; if it changes, both sides fail closed
@@ -211,6 +248,7 @@ public struct FundingMoveQuoteLeg: Codable, Equatable, Sendable {
         signer = try c.decodeIfPresent(String.self, forKey: .signer) ?? ""
         sendRaw = try c.decodeIfPresent(String.self, forKey: .sendRaw) ?? ""
         expect = try c.decodeIfPresent(FundingMoveLegExpect.self, forKey: .expect)
+        enableTradingFirst = try c.decodeIfPresent(Bool.self, forKey: .enableTradingFirst) ?? false
     }
 }
 
