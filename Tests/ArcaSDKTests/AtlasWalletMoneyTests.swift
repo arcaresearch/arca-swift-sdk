@@ -162,6 +162,54 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertEqual(change.operationStatus, "succeeded")
     }
 
+    /// 2026-12-01, the owner's first deposit to a Polygon deposit address:
+    /// nothing showed for the two minutes it took to reach ATLAS. The server
+    /// lists the deposit in atlasOperations from the moment it is at the
+    /// deposit address. It is one arriving leg on Cash and on the total
+    /// through every stage, in no figure, and the frame whose Cash includes
+    /// it retires the leg and names the rise as that deposit's.
+    func testADepositOnItsWayToAtlasCashIsArrivingUntilTheCashShowsIt() throws {
+        var previous: WalletMoney?
+        var id: String?
+        for name in ["11-atlas-deposit-received", "12-atlas-deposit-in-transit", "13-atlas-deposit-delivered"] {
+            let money = WalletMoney.compose(try Self.fixture(name), previous: previous)
+            XCTAssertEqual(money.cash.settledMicro, "127630000", name)
+            XCTAssertEqual(money.total.settledMicro, "169130000", name)
+            XCTAssertTrue(money.cash.current, name)
+            XCTAssertTrue(money.total.current, name)
+            XCTAssertEqual(money.cash.arriving.count, 1, name)
+            let leg = try XCTUnwrap(money.cash.arriving.first)
+            XCTAssertEqual(leg.amountMicro, "25000000", name)
+            XCTAssertEqual(leg.kind, "external_to_cash", name)
+            XCTAssertEqual(leg.stage, .reserved, name)
+            XCTAssertTrue(leg.counterparty.crossesWallet, name)
+            XCTAssertEqual(id ?? leg.operationId, leg.operationId, "one deposit, one id through every stage")
+            id = leg.operationId
+            XCTAssertTrue(money.cash.inMotion, name)
+            XCTAssertEqual(money.cash.arrivingMicro, "25000000", name)
+            XCTAssertEqual(money.total.arriving.map(\.operationId), [leg.operationId], name)
+            XCTAssertEqual(money.total.arrivingMicro, "25000000", name)
+            XCTAssertTrue(money.cash.departing.isEmpty && money.total.departing.isEmpty, name)
+            XCTAssertNil(money.account("obj_open")?.arriving.first, name)
+            previous = money
+        }
+        let landed = WalletMoney.compose(try Self.fixture("14-atlas-deposit-landed"), previous: previous)
+        XCTAssertEqual(landed.cash.settledMicro, "152630000")
+        XCTAssertEqual(landed.total.settledMicro, "194130000")
+        XCTAssertTrue(landed.cash.current)
+        XCTAssertTrue(landed.cash.arriving.isEmpty)
+        XCTAssertTrue(landed.total.arriving.isEmpty)
+        XCTAssertFalse(landed.cash.inMotion)
+        for figure in [landed.cash, landed.total] {
+            let change = try XCTUnwrap(figure.change)
+            XCTAssertEqual(change.cause, .operation(operationId: try XCTUnwrap(id), kind: "external_to_cash"))
+            XCTAssertEqual(change.deltaMicro, "25000000")
+            XCTAssertEqual(change.retired?.amountMicro, "25000000")
+            XCTAssertEqual(change.retired?.direction, .incoming)
+            XCTAssertNotEqual(change.operationStatus, "failed")
+        }
+    }
+
     func testAPredictionNamesAtlasEndsAndTheFrameRetiresIt() throws {
         let prediction = MoneyPrediction(requestId: "req-1", operationId: "opr_atlas_move", kind: "cash_to_trading", amountMicro: "10000000",
                                          from: WalletEndpoint(kind: "cash", address: "0xaa"), to: WalletEndpoint(kind: "trading", arcaId: "obj_open"))
