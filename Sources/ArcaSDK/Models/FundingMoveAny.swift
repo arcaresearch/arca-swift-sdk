@@ -115,10 +115,11 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
     /// sent. `""` from an older server.
     public let maxDebitRaw: String
     /// Why `maxDebitRaw` is less than the source holds, beyond the move's own
-    /// costs: `FundingAnyMoveQuote.cashPartUnreachable` when Cash's HyperEVM
-    /// part cannot reach this destination yet (into an ATLAS account, until
-    /// the transit route serves the wallet). `""` when all of it can go. An
-    /// app says so beside its Max.
+    /// costs: `FundingAnyMoveQuote.cashPartUnreachable` when a part of Cash
+    /// cannot reach this destination yet (the HyperEVM part into an ATLAS
+    /// account until the transit route serves the wallet, or on a route that
+    /// crosses, the other part while it holds less than 1 USDT). `""` when
+    /// all of it can go. An app says so beside its Max.
     public let maxReason: String
     public let expiresAt: Int64
     /// The move's steps in order; `check()` checks them.
