@@ -55,14 +55,22 @@ public struct FundingMoveEnd: Codable, Equatable, Hashable, Sendable {
 /// negative. `oneTimeSetupRaw` is the part that is a one-time setup
 /// (HyperCore's 1 USDC account activation on an address's first send), shown
 /// on its own line; `"0"` when none. A field an older server omits reads as `""`.
+/// `allowanceRaw`, on a quote that pays the transfer service's solver, is the
+/// part that is not a cost: what the solver is sent above the price read for
+/// the quote. The solver delivers for it, and what arrives above the amount
+/// stays with the user at the destination. Nil when the move pays no solver.
 public struct FundingMoveFee: Codable, Equatable, Sendable {
     public let amountRaw: String
     public let oneTimeSetupRaw: String
-    public init(amountRaw: String, oneTimeSetupRaw: String) { self.amountRaw = amountRaw; self.oneTimeSetupRaw = oneTimeSetupRaw }
+    public let allowanceRaw: String?
+    public init(amountRaw: String, oneTimeSetupRaw: String, allowanceRaw: String? = nil) {
+        self.amountRaw = amountRaw; self.oneTimeSetupRaw = oneTimeSetupRaw; self.allowanceRaw = allowanceRaw
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         amountRaw = try c.decodeIfPresent(String.self, forKey: .amountRaw) ?? ""
         oneTimeSetupRaw = try c.decodeIfPresent(String.self, forKey: .oneTimeSetupRaw) ?? ""
+        allowanceRaw = try c.decodeIfPresent(String.self, forKey: .allowanceRaw)
     }
 }
 
@@ -207,12 +215,15 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
         try FundingMoveEnd.validate(from: from, to: to)
         try check(from: from)
         return FundingAnyMoveRequest(requestId: requestId, from: from, to: to, amountRaw: amountRaw, feeRaw: fee.amountRaw,
-            quoteExpiresAt: expiresAt, backOf: backOf)
+            quoteExpiresAt: expiresAt, backOf: backOf, oneTimeSetupRaw: fee.oneTimeSetupRaw)
     }
 }
 
 /// Admits a reviewed quote: `feeRaw` and `quoteExpiresAt` echo its
 /// `fee.amountRaw` and `expiresAt`. Keep `requestId` across a lost reply.
+/// `oneTimeSetupRaw` echoes the quote's `fee.oneTimeSetupRaw`: with it, a
+/// one-time setup paid since the review answers `V9_MOVE_QUOTE_CHANGED`
+/// instead of a move whose legs are not the reviewed ones.
 public struct FundingAnyMoveRequest: Encodable, Equatable, Sendable {
     public let requestId: String
     public let from: FundingMoveEnd
@@ -223,9 +234,12 @@ public struct FundingAnyMoveRequest: Encodable, Equatable, Sendable {
     /// Makes this move the Move back of a stopped move: `from` is where its
     /// money rests and `to` its source. A move is moved back once.
     public let backOf: String?
-    public init(requestId: String, from: FundingMoveEnd, to: FundingMoveEnd, amountRaw: String, feeRaw: String, quoteExpiresAt: Int64, backOf: String? = nil) {
+    public let oneTimeSetupRaw: String?
+    public init(requestId: String, from: FundingMoveEnd, to: FundingMoveEnd, amountRaw: String, feeRaw: String, quoteExpiresAt: Int64, backOf: String? = nil,
+                oneTimeSetupRaw: String? = nil) {
         self.requestId = requestId; self.from = from; self.to = to; self.amountRaw = amountRaw
         self.feeRaw = feeRaw; self.quoteExpiresAt = quoteExpiresAt; self.backOf = backOf
+        self.oneTimeSetupRaw = oneTimeSetupRaw
     }
 }
 

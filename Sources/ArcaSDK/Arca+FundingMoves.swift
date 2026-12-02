@@ -118,9 +118,11 @@ extension Arca {
     private struct AnyMoveBody: Encodable {
         let realmId: String; let requestId: String; let ends = "any"; let from: FundingMoveEnd; let to: FundingMoveEnd
         let amountRaw: String; let feeRaw: String; let quoteExpiresAt: Int64; let backOf: String?
+        let oneTimeSetupRaw: String?
         init(realm: String, _ r: FundingAnyMoveRequest) {
             realmId = realm; requestId = r.requestId; from = r.from; to = r.to
             amountRaw = r.amountRaw; feeRaw = r.feeRaw; quoteExpiresAt = r.quoteExpiresAt; backOf = r.backOf
+            oneTimeSetupRaw = r.oneTimeSetupRaw.flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 

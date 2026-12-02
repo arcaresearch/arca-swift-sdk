@@ -283,6 +283,7 @@ final class MovesAnyTests: XCTestCase {
         XCTAssertEqual(seen[0].body["ends"] as? String, "any")
         XCTAssertEqual((seen[0].body["from"] as? [String: Any])?["venue"] as? String, "hyperliquid")
         XCTAssertEqual(seen[1].body["feeRaw"] as? String, "1030000")
+        XCTAssertEqual(seen[1].body["oneTimeSetupRaw"] as? String, "1000000")
         XCTAssertNil(seen[1].body["backOf"])
         XCTAssertNil(seen[1].body["fromArcaId"])
         XCTAssertEqual(seen[2].body["legIndex"] as? Int, 0)
