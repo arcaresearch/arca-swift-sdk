@@ -45,6 +45,13 @@ final class MovesAnyTests: XCTestCase {
         XCTAssertNil(r.backOf)
     }
 
+    func testTheQuoteSaysWhyItsMaximumIsLessWhenPartOfCashCannotGo() throws {
+        let short = try decode(FundingAnyMoveQuote.self, "quote-cash-above-atlas-cash.json")
+        XCTAssertEqual(short.maxDebitRaw, "10000000")
+        XCTAssertEqual(short.maxReason, FundingAnyMoveQuote.cashPartUnreachable)
+        XCTAssertEqual(try quote().maxReason, "")
+    }
+
     func testAnOlderServerQuoteDecodesAndIsNotActedOn() throws {
         let q = try decode(FundingAnyMoveQuote.self, "quote-older-server.json")
         XCTAssertEqual(q.fee.amountRaw, "")

@@ -114,9 +114,17 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
     /// of a request's `debitRaw`, and a Max that takes the fees from what is
     /// sent. `""` from an older server.
     public let maxDebitRaw: String
+    /// Why `maxDebitRaw` is less than the source holds, beyond the move's own
+    /// costs: `FundingAnyMoveQuote.cashPartUnreachable` when Cash's HyperEVM
+    /// part cannot reach this destination yet (into an ATLAS account, until
+    /// the transit route serves the wallet). `""` when all of it can go. An
+    /// app says so beside its Max.
+    public let maxReason: String
     public let expiresAt: Int64
     /// The move's steps in order; `check()` checks them.
     public let legs: [FundingMoveQuoteLeg]
+
+    public static let cashPartUnreachable = "cash_part_unreachable"
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -131,6 +139,7 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
         minimumRaw = try c.decodeIfPresent(String.self, forKey: .minimumRaw) ?? ""
         maxRaw = try c.decodeIfPresent(String.self, forKey: .maxRaw) ?? ""
         maxDebitRaw = try c.decodeIfPresent(String.self, forKey: .maxDebitRaw) ?? ""
+        maxReason = try c.decodeIfPresent(String.self, forKey: .maxReason) ?? ""
         expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
         legs = try c.decodeIfPresent([FundingMoveQuoteLeg].self, forKey: .legs) ?? []
     }
