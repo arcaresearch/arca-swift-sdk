@@ -286,6 +286,9 @@ public struct FundingMoveState: Codable, Equatable, Sendable {
     /// address. `nil` when absent: the move offers nothing, never both. Treat
     /// a value you do not know as not offered.
     public let offers: [String]?
+    /// On a stopped move that is over: it failed, with what it did not deliver
+    /// in the Cash it started from. `nil` otherwise.
+    public let ending: FundingMoveEnding?
     /// On a completed move: what the destination received, `amountRaw` or up
     /// to 1% less when the transfer service delivered short. Show it.
     public let deliveredRaw: String?
@@ -328,8 +331,20 @@ public struct FundingMoveState: Codable, Equatable, Sendable {
         backOf = try c.decodeIfPresent(String.self, forKey: .backOf)
         movedBackBy = try c.decodeIfPresent(String.self, forKey: .movedBackBy)
         offers = try c.decodeIfPresent([String].self, forKey: .offers)
+        ending = try c.decodeIfPresent(FundingMoveEnding.self, forKey: .ending)
         deliveredRaw = try c.decodeIfPresent(String.self, forKey: .deliveredRaw)
     }
+}
+
+/// How a stopped move failed: `failed` when nothing was delivered,
+/// `failed_partial` when part was and stays. It did not arrive, so never show
+/// it as done. `remainderRaw` is what did not arrive; `retry` says it is enough
+/// for a new move of that amount, with a fresh quote.
+public struct FundingMoveEnding: Codable, Equatable, Sendable {
+    public let kind: String
+    public let deliveredRaw: String
+    public let remainderRaw: String
+    public let retry: Bool
 }
 
 /// The funding engine's public operation, distinct from the wallet's legacy
