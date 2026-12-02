@@ -63,9 +63,10 @@ extension Arca {
     /// with `V9_MOVE_ROUTE_UNSUPPORTED`.
     public func quoteFundingV9AnyMove(_ request: FundingAnyMoveQuoteRequest) async throws -> FundingAnyMoveQuote {
         try FundingMoveEnd.validate(from: request.from, to: request.to)
-        struct Body: Encodable { let realmId: String; let ends = "any"; let from: FundingMoveEnd; let to: FundingMoveEnd; let amountRaw: String? }
+        guard (request.amountRaw ?? "").isEmpty != (request.debitRaw ?? "").isEmpty else { throw FundingMoveValidation.invalid }
+        struct Body: Encodable { let realmId: String; let ends = "any"; let from: FundingMoveEnd; let to: FundingMoveEnd; let amountRaw: String?; let debitRaw: String? }
         return try await client.postOnce("/custody/v9/funding/moves/quote",
-            body: Body(realmId: realm, from: request.from, to: request.to, amountRaw: request.amountRaw))
+            body: Body(realmId: realm, from: request.from, to: request.to, amountRaw: request.amountRaw, debitRaw: request.debitRaw))
     }
 
     /// Admits a move between any two ends. The operation is the whole move,

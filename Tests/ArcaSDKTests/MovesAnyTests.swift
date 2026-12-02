@@ -295,6 +295,20 @@ final class MovesAnyTests: XCTestCase {
         do { _ = try await arca.finishFundingV9Move("opr_other"); XCTFail("another move's answer was accepted") } catch {}
         do { _ = try await arca.submitFundingV9MoveLegSignature(id, legIndex: -1, signature: "0xsig"); XCTFail("a negative leg was sent") } catch {}
         do { _ = try await arca.quoteFundingV9AnyMove(FundingAnyMoveQuoteRequest(from: .cash, to: .cash)); XCTFail("Cash to Cash was quoted") } catch {}
+        XCTAssertEqual(q.maxDebitRaw, "251030000")
+        XCTAssertNil(seen[0].body["debitRaw"])
+
+        // What leaves the source, fees included, in place of what arrives.
+        let before = MovesAnyProtocol.requests.count
+        _ = try await arca.quoteFundingV9AnyMove(FundingAnyMoveQuoteRequest(from: hl, to: atlas, debitRaw: "11030000"))
+        let debit = MovesAnyProtocol.requests.last
+        XCTAssertEqual(debit?.body["debitRaw"] as? String, "11030000")
+        XCTAssertNil(debit?.body["amountRaw"])
+        do {
+            _ = try await arca.quoteFundingV9AnyMove(FundingAnyMoveQuoteRequest(from: hl, to: atlas, amountRaw: "10000000", debitRaw: "11030000"))
+            XCTFail("a quote with both amountRaw and debitRaw was sent")
+        } catch {}
+        XCTAssertEqual(MovesAnyProtocol.requests.count, before + 1)
     }
 }
 

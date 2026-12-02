@@ -74,13 +74,18 @@ public struct FundingMoveFee: Codable, Equatable, Sendable {
     }
 }
 
-/// `amountRaw` is micro-USD, what the destination receives.
+/// `amountRaw` is micro-USD, what the destination receives. `debitRaw`, in
+/// its place, is what leaves the source with the fees: the quote then answers
+/// the `amountRaw` that arrives for it, and its `debitRaw` is the one asked (a
+/// few units under when a solver's price cannot meet it exactly, never over).
+/// Give one of the two.
 public struct FundingAnyMoveQuoteRequest: Encodable, Equatable, Sendable {
     public let from: FundingMoveEnd
     public let to: FundingMoveEnd
     public let amountRaw: String?
-    public init(from: FundingMoveEnd, to: FundingMoveEnd, amountRaw: String? = nil) {
-        self.from = from; self.to = to; self.amountRaw = amountRaw
+    public let debitRaw: String?
+    public init(from: FundingMoveEnd, to: FundingMoveEnd, amountRaw: String? = nil, debitRaw: String? = nil) {
+        self.from = from; self.to = to; self.amountRaw = amountRaw; self.debitRaw = debitRaw
     }
 }
 
@@ -105,6 +110,10 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
     public let signatures: Int
     public let minimumRaw: String
     public let maxRaw: String
+    /// The most that can leave the source now, fees included: the upper bound
+    /// of a request's `debitRaw`, and a Max that takes the fees from what is
+    /// sent. `""` from an older server.
+    public let maxDebitRaw: String
     public let expiresAt: Int64
     /// The move's steps in order; `check()` checks them.
     public let legs: [FundingMoveQuoteLeg]
@@ -121,6 +130,7 @@ public struct FundingAnyMoveQuote: Codable, Equatable, Sendable {
         signatures = try c.decodeIfPresent(Int.self, forKey: .signatures) ?? 0
         minimumRaw = try c.decodeIfPresent(String.self, forKey: .minimumRaw) ?? ""
         maxRaw = try c.decodeIfPresent(String.self, forKey: .maxRaw) ?? ""
+        maxDebitRaw = try c.decodeIfPresent(String.self, forKey: .maxDebitRaw) ?? ""
         expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
         legs = try c.decodeIfPresent([FundingMoveQuoteLeg].self, forKey: .legs) ?? []
     }
