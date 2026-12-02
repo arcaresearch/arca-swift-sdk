@@ -161,7 +161,7 @@ use `WalletCashBalance.isCurrent(at:)`, `WalletAtlas.isCurrent(at:)` and
 `WalletAtlas.isCurrent(_ account:at:)`: true only while `current` is true and the
 device's clock is before `staleAt` (an unparseable `staleAt` counts as passed; the
 HyperEVM entry returns `current`). Past it keep showing the amount as of `asOf`
-(never zero, never hidden). Contract:
+(never zero, never hidden). Since contract revision 28 the Zero entry's `amountMicro` and each ATLAS account's `balances.totalMicro` are Arca's ledger balances: they change when a report is booked and do not age, and the snapshot's `staleAt` is the fixed instant `2099-12-31T23:59:59.999999Z`, so `current` decides. `availableMicro` and `equityMicro` stay the venue's reading as of `asOf`. Contract:
 documents/contracts/atlas-user-owned-accounts.md ("The wallet snapshot");
 fixtures sdk/testdata/wallet-atlas/.
 

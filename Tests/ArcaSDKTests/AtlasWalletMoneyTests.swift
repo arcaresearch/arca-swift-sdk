@@ -163,25 +163,27 @@ final class AtlasWalletMoneyTests: XCTestCase {
     }
 
     /// 2026-12-01, the owner's first deposit to a Polygon deposit address:
-    /// nothing showed for the two minutes it took to reach ATLAS. The server
-    /// lists the deposit in atlasOperations from the moment it is at the
-    /// deposit address. It is one arriving leg on Cash and on the total
-    /// through every stage, in no figure, and the frame whose Cash includes
-    /// it retires the leg and names the rise as that deposit's.
+    /// nothing showed for the two minutes it took to reach ATLAS. The
+    /// deposit is a stored operation from the moment it is at the deposit
+    /// address, listed in moving and counted in the wallet's total from then
+    /// on. It is one arriving leg, in transit, on Cash and on the total
+    /// through every stage; Cash does not hold it until ATLAS credits it.
+    /// The frame whose Cash includes it retires the leg and names Cash's
+    /// rise as that deposit's, and the total is what it was.
     func testADepositOnItsWayToAtlasCashIsArrivingUntilTheCashShowsIt() throws {
         var previous: WalletMoney?
         var id: String?
         for name in ["11-atlas-deposit-received", "12-atlas-deposit-in-transit", "13-atlas-deposit-delivered"] {
             let money = WalletMoney.compose(try Self.fixture(name), previous: previous)
             XCTAssertEqual(money.cash.settledMicro, "127630000", name)
-            XCTAssertEqual(money.total.settledMicro, "169130000", name)
+            XCTAssertEqual(money.total.settledMicro, "194130000", name)
             XCTAssertTrue(money.cash.current, name)
             XCTAssertTrue(money.total.current, name)
             XCTAssertEqual(money.cash.arriving.count, 1, name)
             let leg = try XCTUnwrap(money.cash.arriving.first)
             XCTAssertEqual(leg.amountMicro, "25000000", name)
             XCTAssertEqual(leg.kind, "external_to_cash", name)
-            XCTAssertEqual(leg.stage, .reserved, name)
+            XCTAssertEqual(leg.stage, .inTransit, name)
             XCTAssertTrue(leg.counterparty.crossesWallet, name)
             XCTAssertEqual(id ?? leg.operationId, leg.operationId, "one deposit, one id through every stage")
             id = leg.operationId
@@ -200,10 +202,11 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertTrue(landed.cash.arriving.isEmpty)
         XCTAssertTrue(landed.total.arriving.isEmpty)
         XCTAssertFalse(landed.cash.inMotion)
-        for figure in [landed.cash, landed.total] {
+        // Cash rose by the deposit; the total already counted it.
+        for (figure, delta) in [(landed.cash, "25000000"), (landed.total, "0")] {
             let change = try XCTUnwrap(figure.change)
             XCTAssertEqual(change.cause, .operation(operationId: try XCTUnwrap(id), kind: "external_to_cash"))
-            XCTAssertEqual(change.deltaMicro, "25000000")
+            XCTAssertEqual(change.deltaMicro, delta)
             XCTAssertEqual(change.retired?.amountMicro, "25000000")
             XCTAssertEqual(change.retired?.direction, .incoming)
             XCTAssertNotEqual(change.operationStatus, "failed")

@@ -75,7 +75,9 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertNotNil(with["cashBalances"])
         XCTAssertNotNil(with["atlas"])
         XCTAssertNotNil(with["usdTotals"])
-        with.removeObjects(forKeys: ["cashBalances", "atlas", "usdTotals"])
+        // The routes between the two Cash accounts come with the Zero side.
+        XCTAssertEqual((with["cashRoutes"] as? [Any])?.count, 2)
+        with.removeObjects(forKeys: ["cashBalances", "atlas", "usdTotals", "cashRoutes"])
         XCTAssertEqual(with, try Self.encodedObject(Self.fixture("00-without-atlas")))
     }
 
@@ -98,7 +100,11 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertEqual(usdt.availableMicro, "125000000")
         XCTAssertEqual(usdt.asOf, "2026-11-29T20:15:03.123000Z")
         XCTAssertEqual(usdt.readAt, "2026-11-29T20:15:04.123000Z")
-        XCTAssertEqual(usdt.staleAt, "2026-11-29T20:16:03.123000Z")
+        // The amount is the ledger's balance of the Cash object. It does not
+        // age: staleAt is one fixed instant far ahead, on every figure.
+        XCTAssertEqual(usdt.arcaId, "obj_atlas_cash")
+        XCTAssertEqual(usdt.staleAt, "2099-12-31T23:59:59.999999Z")
+        XCTAssertEqual(snapshot.usdTotals?.staleAt, usdt.staleAt)
         XCTAssertTrue(usdt.current)
         // `totals` stays the USDC side alone; the money frame shows Cash as
         // one, both balances at par, from `usdTotals`.
@@ -114,7 +120,7 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertEqual(atlas.venue, "gll")
         XCTAssertEqual(atlas.currency, "USDT")
         XCTAssertEqual(atlas.readAt, "2026-11-29T20:15:04.123000Z")
-        XCTAssertEqual(atlas.staleAt, "2026-11-29T20:16:03.123000Z")
+        XCTAssertEqual(atlas.staleAt, "2099-12-31T23:59:59.999999Z")
         XCTAssertEqual(atlas.wallet.address, "0xaa")
         XCTAssertEqual(atlas.wallet.state, "active")
         XCTAssertTrue(atlas.wallet.termsCurrent)
@@ -138,12 +144,18 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertTrue(atlas.totals.current)
     }
 
-    /// No new snapshot is pushed when a reading only ages: a figure current
-    /// when composed stops being current on the device's clock at staleAt.
+    /// isCurrent holds a figure to staleAt on the device's clock. A served
+    /// balance is the ledger's and does not age, so staleAt is one fixed
+    /// instant far ahead: three days after the venue last answered the
+    /// figure is still current.
     func testIsCurrentComparesTheDevicesClockWithStaleAt() throws {
         let snapshot = try Self.fixture("01-atlas-current")
         let usdt = try XCTUnwrap(snapshot.cashBalances?[1]), atlas = try XCTUnwrap(snapshot.atlas)
         let staleAt = try Self.date(usdt.staleAt ?? "")
+        let daysLater = try Self.date(atlas.readAt).addingTimeInterval(3 * 86_400)
+        XCTAssertTrue(usdt.isCurrent(at: daysLater))
+        XCTAssertTrue(atlas.isCurrent(at: daysLater))
+        XCTAssertTrue(atlas.isCurrent(atlas.accounts[0], at: daysLater))
         let before = staleAt.addingTimeInterval(-1)
         XCTAssertTrue(usdt.isCurrent(at: before))
         XCTAssertTrue(atlas.isCurrent(at: before))
@@ -155,15 +167,21 @@ final class WalletAtlasTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(snapshot.cashBalances?[0]).isCurrent(at: staleAt.addingTimeInterval(3600)))
     }
 
-    func testAReadingComposedAfterStaleAtIsServedAndNotCurrent() throws {
+    /// 02: the Cash and the open account each hold a balance the USD amount
+    /// leaves out, so the ledger could not give either whole. The figures
+    /// are served, not current, and the totals they are part of are not
+    /// complete. Nothing else makes a served balance not current.
+    func testABalanceTheLedgerCouldNotGiveWholeIsServedAndNotCurrent() throws {
         let snapshot = try Self.fixture("02-atlas-stale")
         let usdt = try XCTUnwrap(snapshot.cashBalances?[1]), atlas = try XCTUnwrap(snapshot.atlas)
         XCTAssertFalse(usdt.current)
         XCTAssertEqual(usdt.amountMicro, "125000000")
         XCTAssertFalse(usdt.isCurrent(at: try Self.date(usdt.readAt ?? "")))
+        XCTAssertFalse(atlas.accounts[0].current)
         XCTAssertFalse(atlas.totals.current)
-        XCTAssertTrue(atlas.totals.complete)
+        XCTAssertFalse(atlas.totals.complete)
         XCTAssertFalse(atlas.isCurrent(at: try Self.date(atlas.readAt)))
+        XCTAssertEqual(usdt.staleAt, "2099-12-31T23:59:59.999999Z")
     }
 
     func testAPreCashWalletCarriesTheZeroSide() throws {
