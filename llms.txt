@@ -209,7 +209,9 @@ the operation's `completed`/`succeeded` state and both ledger booking flags.
 
 `WalletSnapshot.atlasOperations` carries these full public funding-operation
 receipts (same-wallet relayed transfers plus observed ATLAS deposits and
-withdrawals) separately from legacy `operations`, `moving`, and `totals`.
+withdrawals, and observed transfers between one of the wallet's accounts and
+an ATLAS account Arca does not follow: `kind` "transfer", `origin` "observed",
+the other end "external", which is how a Unifold deposit into ATLAS arrives) separately from legacy `operations`, `moving`, and `totals`.
 `atlasOperationsTruncated` defaults false; true means the bounded list is
 not a complete history. These fields do not create another balance or
 spending limit. Delivery wakes both Cash-bound and pre-Cash wallet streams
