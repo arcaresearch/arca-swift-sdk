@@ -276,4 +276,35 @@ final class AtlasWalletMoneyTests: XCTestCase {
         XCTAssertEqual(departing.map(\.amountMicro), ["15000000000"]); XCTAssertEqual(departing.map(\.stage), [.reserved])
         XCTAssertTrue((money.total.arriving + money.total.departing).allSatisfy { $0.operationId != "opr_crossing" })
     }
+
+    /// Production, 2026-12-04: a move from a Hyperliquid account into an
+    /// ATLAS account had $2.00 in the owner's own HyperCore address, on its
+    /// way to ATLAS Cash. Its row named that address external and its `to`
+    /// ATLAS Cash, and the money frame drew "+$2.00 arriving" on Cash and on
+    /// the total. The row now names the owner's address `your_wallet` and
+    /// carries the move's `destination`: the arrival is drawn there alone,
+    /// never on the total.
+    func testAMoveBetweenAnyTwoEndsArrivesAtItsDestinationAlone() throws {
+        for name in ["15-any-move-leaving-trading", "16-any-move-in-your-wallet"] {
+            let s = try Self.fixture(name)
+            let money = WalletMoney.compose(s)
+            XCTAssertEqual(money.total.settledMicro, "174130000", name)
+            let arriving = try XCTUnwrap(money.account("obj_open")).arriving
+            XCTAssertEqual(arriving.map(\.operationId), [s.moving[0].operationId], name)
+            XCTAssertEqual(arriving.map(\.kind), ["move"], name)
+            XCTAssertEqual(arriving.map(\.stage), [.inTransit], name)
+            XCTAssertEqual(arriving.map(\.amountMicro), ["2000000"], name)
+            XCTAssertFalse(arriving.contains { $0.counterparty.crossesWallet }, name)
+            XCTAssertTrue((money.total.arriving + money.total.departing + money.cash.arriving + money.cash.departing).isEmpty, name)
+            XCTAssertTrue(try XCTUnwrap(money.account("trading")).departing.isEmpty, name)
+        }
+        let inYourWallet = WalletMoney.compose(try Self.fixture("16-any-move-in-your-wallet"))
+        XCTAssertEqual(try XCTUnwrap(inYourWallet.account("obj_open")).arriving.map(\.counterparty), [.unknown(arcaId: nil)])
+        // Stopped in the owner's own address: counted in the total, drawn nowhere.
+        let stopped = WalletMoney.compose(try Self.fixture("17-any-move-stopped-in-your-wallet"))
+        XCTAssertEqual(stopped.total.settledMicro, "174130000")
+        for figure in [stopped.total, stopped.cash, try XCTUnwrap(stopped.account("obj_open")), try XCTUnwrap(stopped.account("trading"))] {
+            XCTAssertTrue((figure.arriving + figure.departing).isEmpty)
+        }
+    }
 }

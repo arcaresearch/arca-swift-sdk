@@ -142,8 +142,16 @@ public struct WalletMoving: Codable, Equatable, Sendable {
     /// Set on a crossing's row only: `USDC` into ATLAS, `USDT` out;
     /// `amountMicro` is the sending amount.
     public let currency: String?
+    /// Set on the row of a move between any two ends (`kind` `move`) while
+    /// it is under way: where the move is headed, its own end (Cash, or an
+    /// account by `arcaId`). `to` may be a place on the way (ATLAS Cash, the
+    /// transit account, the owner's own HyperCore address, whose `kind` is
+    /// `your_wallet`); draw the arrival at `destination` alone, never on the
+    /// total. Nil on every other row and on a stopped move's.
+    public let destination: WalletEndpoint?
 
-    public init(operationId: String, kind: String, leg: String, amountMicro: String, from: WalletEndpoint, to: WalletEndpoint, currency: String? = nil) {
+    public init(operationId: String, kind: String, leg: String, amountMicro: String, from: WalletEndpoint, to: WalletEndpoint, currency: String? = nil,
+                destination: WalletEndpoint? = nil) {
         self.operationId = operationId
         self.kind = kind
         self.leg = leg
@@ -151,6 +159,7 @@ public struct WalletMoving: Codable, Equatable, Sendable {
         self.from = from
         self.to = to
         self.currency = currency
+        self.destination = destination
     }
 
     public var typedLeg: WalletMovingLeg? { WalletMovingLeg(rawValue: leg) }

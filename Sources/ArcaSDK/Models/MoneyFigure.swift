@@ -470,6 +470,9 @@ public struct WalletMoney: Equatable, Sendable {
     }
 
     static func counterparty(_ endpoint: WalletEndpoint, snapshot: WalletSnapshot) -> MoneyCounterparty {
+        // The owner's own HyperCore address: the wallet's, never outside it,
+        // and not a figure the frame lists.
+        if endpoint.kind == "your_wallet" { return .unknown(arcaId: nil) }
         if endpoint.isCash, isAtlasCash(arcaId: endpoint.arcaId, address: endpoint.address, snapshot: snapshot) { return .cash }
         if endpoint.isCash {
             // An identified Cash endpoint can belong to another owner. Only
@@ -520,7 +523,10 @@ public struct WalletMoney: Equatable, Sendable {
     /// `reserved` leg shows at both ends (the money is still inside its
     /// source); an `in_transit` leg shows at its destination when the frame
     /// lists it, else at its source (a send on its way out of the wallet);
-    /// an `expected` leg shows only at its destination.
+    /// an `expected` leg shows only at its destination. A row with a
+    /// `destination` (a move between any two ends) is drawn toward it, not
+    /// toward its `to`, which may be a place on the way, and never on the
+    /// total: both ends are the wallet's.
     static func legsByEnd(_ snapshot: WalletSnapshot) -> LegsByEnd {
         var out = LegsByEnd()
         let operations = Dictionary(snapshot.operations.map { ($0.operationId, $0) }, uniquingKeysWith: { first, _ in first })
@@ -528,7 +534,7 @@ public struct WalletMoney: Equatable, Sendable {
             guard let stage = entry.typedLeg.map(stage(of:)) else { continue }
             let op = operations[entry.operationId]
             let fromParty = counterparty(entry.from, snapshot: snapshot)
-            let toParty = counterparty(entry.to, snapshot: snapshot)
+            let toParty = counterparty(entry.destination ?? entry.to, snapshot: snapshot)
             let departing = MoneyLeg(operationId: entry.operationId, requestId: op?.requestId, kind: entry.kind, direction: .outgoing,
                                      stage: stage, amountMicro: entry.amountMicro, counterparty: toParty, startedAt: op?.createdAt)
             let arriving = MoneyLeg(operationId: entry.operationId, requestId: op?.requestId, kind: entry.kind, direction: .incoming,
@@ -542,7 +548,9 @@ public struct WalletMoney: Equatable, Sendable {
             case .expected:
                 place(arriving, at: toParty, in: &out)
             }
-            // The total shows only what crosses the wallet boundary.
+            // The total shows only what crosses the wallet boundary; a move
+            // between any two ends never does.
+            if entry.destination != nil { continue }
             if toParty.crossesWallet && !fromParty.crossesWallet { appendLeg(departing, to: &out.total.departing) }
             if fromParty.crossesWallet && !toParty.crossesWallet { appendLeg(arriving, to: &out.total.arriving) }
         }
