@@ -1894,6 +1894,24 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(book.bids.count, 1)
         XCTAssertEqual(book.bids[0].price, "65000")
         XCTAssertEqual(book.asks[0].orderCount, 5)
+        XCTAssertNil(book.bids[0].grouped)
+    }
+
+    func testSimBookResponseDecodesGroupedLevels() throws {
+        let json = """
+        {
+            "market": "hl:0:BTC",
+            "bids": [{"price": "44502", "size": "7.5", "orderCount": 36},
+                     {"price": "44000", "size": "2954.04", "orderCount": 2024, "grouped": true}],
+            "asks": [{"price": "44503", "size": "5.3", "orderCount": 15}],
+            "time": 1797563312258
+        }
+        """.data(using: .utf8)!
+
+        let book = try decoder.decode(SimBookResponse.self, from: json)
+        XCTAssertNil(book.bids[0].grouped)
+        XCTAssertEqual(book.bids[1].grouped, true)
+        XCTAssertNil(book.asks[0].grouped)
     }
 
     // MARK: - SimFill Preview (fill.previewed WS event)
