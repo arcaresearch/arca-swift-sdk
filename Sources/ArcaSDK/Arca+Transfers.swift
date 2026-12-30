@@ -48,7 +48,8 @@ extension Arca {
     ///   - arcaRef: Target Arca path
     ///   - amount: Amount as decimal string
     ///   - path: Optional operation path for idempotency
-    ///   - senderAddress: Optional sender wallet address (for on-chain matching)
+    ///   - senderAddress: Optional wallet that will pay. It credits nothing by
+    ///     itself: a live realm credits a deposit by the response's `depositRef` only
     public func fundAccount(
         arcaRef: String,
         amount: String,

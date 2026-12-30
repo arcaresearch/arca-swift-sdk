@@ -1725,11 +1725,18 @@ final class ModelDecodingTests: XCTestCase {
             "poolAddress": "0x1234567890abcdef",
             "tokenAddress": "0xabcdef1234567890",
             "chain": "reth",
-            "expiresAt": "2026-03-07T11:00:00.000000Z"
+            "expiresAt": "2026-03-07T11:00:00.000000Z",
+            "boundaryId": "bnd_1",
+            "boundaryKey": "0xb1",
+            "depositRef": "0x5ef",
+            "depositData": "0x60f06a44"
         }
         """.data(using: .utf8)!
 
         let response = try decoder.decode(FundAccountResponse.self, from: json)
+        XCTAssertEqual(response.boundaryKey, "0xb1")
+        XCTAssertEqual(response.depositRef, "0x5ef")
+        XCTAssertEqual(response.depositData, "0x60f06a44")
         XCTAssertEqual(response.operation.type, .deposit)
         XCTAssertEqual(response.poolAddress, "0x1234567890abcdef")
         XCTAssertEqual(response.chain, "reth")

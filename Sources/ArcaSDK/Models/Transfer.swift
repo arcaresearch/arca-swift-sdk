@@ -24,6 +24,19 @@ public struct FundAccountResponse: Codable, Sendable, OperationResponse {
     public let tokenAddress: String?
     public let chain: String?
     public let expiresAt: String?
+    /// The isolation boundary the deposit goes into.
+    public let boundaryId: String?
+    /// `keccak256(boundaryId)`: the `boundary` argument of the pool's deposit call.
+    public let boundaryKey: String?
+    /// The `ref` argument of the pool's deposit call. A live realm credits a
+    /// deposit by this reference only: money sent without it, or by a plain
+    /// token transfer, is credited to nobody.
+    public let depositRef: String?
+    /// The whole deposit call for the amount asked, in the shape this pool's
+    /// contract takes. Approve `poolAddress` for the amount, then send this as
+    /// the data of a transaction to `poolAddress`. `nil` when the platform pays
+    /// itself (development realms).
+    public let depositData: String?
 
     public func withOperation(_ op: Operation) -> Self {
         .init(
@@ -31,7 +44,11 @@ public struct FundAccountResponse: Codable, Sendable, OperationResponse {
             poolAddress: poolAddress,
             tokenAddress: tokenAddress,
             chain: chain,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            boundaryId: boundaryId,
+            boundaryKey: boundaryKey,
+            depositRef: depositRef,
+            depositData: depositData
         )
     }
 }

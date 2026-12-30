@@ -235,11 +235,17 @@ final class OperationResponseConformanceTests: XCTestCase {
             poolAddress: "0xabc",
             tokenAddress: "0xdef",
             chain: "ethereum",
-            expiresAt: "2026-03-08T01:00:00.000000Z"
+            expiresAt: "2026-03-08T01:00:00.000000Z",
+            boundaryId: "bnd_1",
+            boundaryKey: "0xb1",
+            depositRef: "0x5ef",
+            depositData: "0x60f06a44"
         )
         let updated = original.withOperation(makeOperation(state: .completed))
         XCTAssertEqual(updated.operation.state, .completed)
         XCTAssertEqual(updated.poolAddress, "0xabc")
+        XCTAssertEqual(updated.depositRef, "0x5ef")
+        XCTAssertEqual(updated.depositData, "0x60f06a44")
         XCTAssertEqual(updated.tokenAddress, "0xdef")
         XCTAssertEqual(updated.chain, "ethereum")
     }
