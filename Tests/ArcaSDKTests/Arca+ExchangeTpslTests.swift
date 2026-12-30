@@ -110,8 +110,51 @@ final class ArcaExchangeTpslTests: XCTestCase {
         )
         _ = try await handle.submitted
 
-        XCTAssertEqual(TpslMockProtocol.capturedDeletes, ["ord_old_sl"])
+        XCTAssertEqual(TpslMockProtocol.capturedCalls, ["place", "cancel ord_old_sl"])
         XCTAssertEqual(TpslMockProtocol.capturedPosts.count, 1)
+    }
+
+    /// Moves the resting stop ord_old_sl; returns the writes in order and the error, if any.
+    private func moveStop() async -> (calls: [String], error: ArcaError?) {
+        TpslMockProtocol.positionsBody = envelope(#"{"positions":[\#(longBTC)],"total":1}"#)
+        TpslMockProtocol.ordersBody = envelope(#"{"orders":[\#(restingSL("ord_old_sl"))],"total":1}"#)
+        do {
+            _ = try await makeArca().setStopLoss(
+                path: "/op/sl/moved", objectId: "obj_1", market: "hl:0:BTC", triggerPx: "54000", isolated: false
+            ).submitted
+            return (TpslMockProtocol.capturedCalls, nil)
+        } catch {
+            return (TpslMockProtocol.capturedCalls, error as? ArcaError)
+        }
+    }
+
+    /// Earlier versions cancelled the old stop first, so a refused new one left the position with none.
+    func testRefusedNewStopLeavesTheOldOne() async throws {
+        TpslMockProtocol.placeStatus = 400
+        let (calls, error) = await moveStop()
+        guard case .validation = error else { return XCTFail("wrong error: \(String(describing: error))") }
+        XCTAssertEqual(calls, ["place"])
+    }
+
+    func testOldStopThatCannotBeCancelledIsReported() async throws {
+        TpslMockProtocol.cancelStatus = 403
+        guard case .conflict(let code, let message, _) = await moveStop().error else { return XCTFail("expected a conflict") }
+        XCTAssertEqual(code, "TRIGGER_NOT_REPLACED")
+        XCTAssertTrue(message.contains("ord_new") && message.contains("ord_old_sl"), message)
+    }
+
+    func testOldStopAlreadyGoneIsDone() async throws {
+        TpslMockProtocol.cancelStatus = 404
+        let (_, error) = await moveStop()
+        XCTAssertNil(error)
+    }
+
+    /// ATLAS moves a trigger in place: the answer names the one that rested.
+    func testTriggerMovedInPlaceIsNotCancelled() async throws {
+        TpslMockProtocol.placedOrderId = "ord_old_sl"
+        let (calls, error) = await moveStop()
+        XCTAssertNil(error)
+        XCTAssertEqual(calls, ["place"])
     }
 
     func testNoReplaceSkipsCancel() async throws {
@@ -398,8 +441,18 @@ private final class TpslMockProtocol: URLProtocol {
     static var positionsBody = #"{"success":true,"data":{"positions":[],"total":0}}"#
     static var ordersBody = #"{"success":true,"data":{"orders":[],"total":0}}"#
     static var metaBody = #"{"success":true,"data":{"universe":[]}}"#
+    /// Refuse with that HTTP status when set.
+    static var placeStatus: Int?
+    static var cancelStatus: Int?
+    static var placedOrderId = "ord_new"
     private static var _posts: [[String: Any]] = []
     private static var _deletes: [String] = []
+    private static var _calls: [String] = []
+
+    /// Every write in order: "place" or "cancel <id>".
+    static var capturedCalls: [String] {
+        lock.lock(); defer { lock.unlock() }; return _calls
+    }
 
     static var capturedPosts: [[String: Any]] {
         lock.lock(); defer { lock.unlock() }; return _posts
@@ -413,8 +466,12 @@ private final class TpslMockProtocol: URLProtocol {
         positionsBody = #"{"success":true,"data":{"positions":[],"total":0}}"#
         ordersBody = #"{"success":true,"data":{"orders":[],"total":0}}"#
         metaBody = #"{"success":true,"data":{"universe":[]}}"#
+        placeStatus = nil
+        cancelStatus = nil
+        placedOrderId = "ord_new"
         _posts = []
         _deletes = []
+        _calls = []
         lock.unlock()
     }
 
@@ -466,14 +523,25 @@ private final class TpslMockProtocol: URLProtocol {
             respond(Self.ordersBody)
         } else if method == "DELETE", let range = path.range(of: "/exchange/orders/") {
             let id = String(path[range.upperBound...])
-            Self.lock.lock(); Self._deletes.append(id); Self.lock.unlock()
-            respond(Self.opEnvelope)
+            Self.lock.lock(); Self._deletes.append(id); Self._calls.append("cancel " + id); Self.lock.unlock()
+            if let status = Self.cancelStatus {
+                respond(#"{"success":false,"error":{"code":"\#(status == 404 ? "ORDER_NOT_FOUND" : "FORBIDDEN")","message":"no"}}"#, status: status)
+            } else {
+                respond(Self.opEnvelope)
+            }
         } else if method == "POST", path.hasSuffix("/exchange/orders") {
             if let data = Self.readBody(request),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                Self.lock.lock(); Self._posts.append(obj); Self.lock.unlock()
+                Self.lock.lock(); Self._posts.append(obj); Self._calls.append("place"); Self.lock.unlock()
             }
-            respond(Self.opEnvelope)
+            if let status = Self.placeStatus {
+                respond(#"{"success":false,"error":{"code":"VALIDATION_ERROR","message":"HL rejected order"}}"#, status: status)
+            } else {
+                respond(Self.opEnvelope.replacingOccurrences(
+                    of: #""state":"completed""#,
+                    with: #""state":"completed","outcome":"{\"orderId\":\"\#(Self.placedOrderId)\"}""#
+                ))
+            }
         } else {
             respond(#"{"success":true,"data":{}}"#)
         }

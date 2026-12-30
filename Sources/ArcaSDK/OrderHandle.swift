@@ -618,7 +618,7 @@ public final class OrderHandle: @unchecked Sendable {
         return try Self.extractOrderId(from: response.operation.outcome)
     }
 
-    private static func extractOrderId(from outcome: String?, allowStructuredFallback: Bool = true) throws -> String {
+    static func extractOrderId(from outcome: String?, allowStructuredFallback: Bool = true) throws -> String {
         guard let raw = outcome, !raw.isEmpty else {
             throw ArcaError.unknown(
                 code: "NO_ORDER_ID",

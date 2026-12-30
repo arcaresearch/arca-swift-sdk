@@ -548,8 +548,11 @@ extension Arca {
     /// `isolated` are auto-filled
     /// from the position and market meta exactly like ``closePosition(path:objectId:market:size:timeInForce:applicationFeeTenthsBps:feeTargets:isolated:leverage:)``.
     ///
-    /// By default any existing stop-loss for the position is replaced; pass
-    /// `replace: false` to stack multiple triggers.
+    /// By default any existing stop-loss for the position is replaced once the
+    /// new one is accepted, so a refused change leaves it. If it cannot be
+    /// cancelled then, the call throws ``ArcaError/conflict(code:message:errorId:)``
+    /// with code `TRIGGER_NOT_REPLACED` and both may rest: repeat it with the same
+    /// `path`. Pass `replace: false` to stack multiple triggers.
     ///
     /// - Parameters:
     ///   - path: Operation path (idempotency key)
@@ -559,7 +562,7 @@ extension Arca {
     ///   - size: Sized partial close (base units). Omit for a whole-position (sizeToMax) close.
     ///   - isMarket: Execute as market (default) or limit when triggered
     ///   - limitPrice: Resting limit price when `isMarket == false` (required then)
-    ///   - replace: Cancel any existing same-type trigger first (default true)
+    ///   - replace: Cancel any existing same-type trigger once this one is accepted (default true)
     ///   - leverage: Override the position's leverage
     ///   - isolated: Override the isolated-margin inference
     ///   - timeInForce: Time in force (default `.gtc`)
@@ -647,20 +650,14 @@ extension Arca {
             let (side, effLeverage, effIsolated) = try await inferPositionCloseParams(
                 objectId: objectId, market: market, leverageOverride: leverage, isolatedOverride: isolated
             )
-            if replace {
-                let existing = try await findPositionTpslOrders(objectId: objectId, market: market, tpsl: tpsl.rawValue)
-                for order in existing {
-                    _ = try await cancelOrder(
-                        path: path + "/replace-" + order.id.rawValue, objectId: objectId, orderId: order.id.rawValue
-                    ).submitted
-                }
-            }
+            let replaced = replace
+                ? try await findPositionTpslOrders(objectId: objectId, market: market, tpsl: tpsl.rawValue) : []
             // A non-empty `size` makes this a sized partial reduce-only trigger
             // (closes that quantity, reduce-only caps it at the live position);
             // an empty size keeps the unsized sizeToMax close of the whole
             // position. `sizeToMax` is omitted (nil) for the sized leg.
             let sized = !(size ?? "").isEmpty
-            return try await client.post("/objects/\(objectId)/exchange/orders", body: PlaceOrderRequest(
+            let response: OrderOperationResponse = try await client.post("/objects/\(objectId)/exchange/orders", body: PlaceOrderRequest(
                 realmId: realm,
                 path: path,
                 market: market,
@@ -683,6 +680,7 @@ extension Arca {
                 isolated: effIsolated ? true : nil,
                 ocoGroupId: ocoGroupId
             ))
+            return try await cancelReplacedTriggers(replaced, tpsl: tpsl, path: path, objectId: objectId, response: response)
             }
         }
 
@@ -692,6 +690,44 @@ extension Arca {
             placementPath: path,
             deps: makeOrderHandleDeps(capture: capture)
         )
+    }
+
+    /// Cancels `old`, the triggers a new one replaces, once its placement is
+    /// completed; until then, and if it fails, they stay. Skips the new trigger
+    /// itself (ATLAS moves a trigger in place, under its old id) and any placed
+    /// after it: `response` may answer a repeat of an older request.
+    private func cancelReplacedTriggers(
+        _ old: [SimOrder], tpsl: TpslType, path: String, objectId: String, response: OrderOperationResponse
+    ) async throws -> OrderOperationResponse {
+        var placement = response.operation
+        if old.isEmpty || (placement.state.isTerminal && placement.state != .completed) { return response }
+        if placement.state != .completed { placement = try await waitForSettlement(placement.id.rawValue) }
+        let placed = try? OrderHandle.extractOrderId(from: placement.outcome, allowStructuredFallback: false)
+        let placedAt = RFC3339.parse(placement.createdAt)
+        var kept: [String] = []
+        for order in old where order.id.rawValue != placed {
+            if let placedAt, let at = order.createdAt.flatMap(RFC3339.parse), at > placedAt { continue }
+            guard placed != nil else { kept.append(order.id.rawValue); continue }
+            do {
+                // Each cancel has its own sub-path, so it is its own idempotent operation.
+                let cancel = try await cancelOrder(
+                    path: path + "/replace-" + order.id.rawValue, objectId: objectId, orderId: order.id.rawValue
+                ).submitted.operation
+                if cancel.state == .failed { kept.append(order.id.rawValue) }
+            } catch ArcaError.notFound {
+                continue
+            } catch {
+                kept.append(order.id.rawValue)
+            }
+        }
+        if !kept.isEmpty {
+            throw ArcaError.conflict(
+                code: "TRIGGER_NOT_REPLACED",
+                message: "The new \(tpsl.rawValue) trigger is placed (\(placed ?? placement.id.rawValue)), but the one it replaces (\(kept.joined(separator: ", "))) could not be cancelled and may rest beside it. Repeat the call with the same path to cancel it.",
+                errorId: nil
+            )
+        }
+        return response.withOperation(placement)
     }
 
     /// Attach a stop-loss and/or take-profit to an open position in one call.
