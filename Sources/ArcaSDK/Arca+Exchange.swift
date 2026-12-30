@@ -1735,40 +1735,29 @@ extension Arca {
     /// Hold sizing controls in a loading state while it is set; an empty rail
     /// reads to the user as an empty account.
     ///
+    /// The price subscription and the account, object, asset and market reads
+    /// start together, so this returns after the slowest of them. A failed
+    /// account or object read is thrown without waiting for prices.
+    ///
     /// - Parameter options: Trading parameters (object, coin, side, leverage, fees).
     public func watchMaxOrderSize(options opts: MaxOrderSizeWatchOptions) async throws -> MaxOrderSizeWatchStream {
-        await ws.ensureConnected()
-
         let streamState = SendableBox<WatchStreamState>(.loading)
         let activeAssetBox = SendableBox<ActiveAssetData?>(nil)
         let pendingReasonBox = SendableBox<MaxOrderSizePendingReason?>(.awaitingExchangeState)
 
-        let priceStream = try await watchPrices(markets: [opts.market])
-
-        let initialExchangeState: ExchangeState
-        do {
-            initialExchangeState = try await getExchangeState(objectId: opts.objectId)
-        } catch {
-            await priceStream.stop()
-            throw error
-        }
-
-        var resolvedFeeScale = opts.feeScale ?? 1.0
-        if opts.feeScale == nil {
-            if let meta = try? await self.market(opts.market),
-               let scale = meta.feeScale, scale > 0 {
-                resolvedFeeScale = scale
-            }
-        }
+        let start = try await startMaxOrderSize(opts)
+        let priceStream = start.prices
+        let initialExchangeState = start.exchangeState
+        let objectPath = start.objectPath
 
         // The cross-dex reservation is not resolved here: the venue states it
         // on `exchangeState.collateralModel`, which the derivation reads
         // directly and which refreshes with the state.
 
-        // Resolve the per-asset MMR, margin tiers, and top-of-book spread once
-        // via getActiveAssetData and feed them into every recompute. None of
+        // The per-asset MMR, margin tiers, and top-of-book spread are read once,
+        // via getActiveAssetData, and fed into every recompute. None of
         // these are derivable from market meta alone (the margin table and the
-        // order book aren't exposed there), so one fetch resolves all three:
+        // order book aren't exposed there), so that one read resolves all three:
         //  - maintenanceMarginRate: without it every recompute hardcodes "0.03",
         //    producing wrong liquidation estimates in `Arca.orderBreakdown` for
         //    any tiered asset (e.g. BTC at 1%).
@@ -1789,12 +1778,7 @@ extension Arca {
         // difference between a ticket that can size the order and one that
         // waits for a quiet market to print its next mid.
         let seedMarkBox = SendableBox<String?>(nil)
-        if let data = try? await getActiveAssetData(
-            objectId: opts.objectId,
-            market: opts.market,
-            applicationFeeTenthsBps: opts.builderFeeBps,
-            leverage: opts.leverage
-        ) {
+        if let data = start.activeAssetData {
             if opts.maintenanceMarginRate == nil {
                 mmrBox.update { $0 = data.maintenanceMarginRate }
             }
@@ -1827,7 +1811,7 @@ extension Arca {
             let data: ActiveAssetData?
             let pending: MaxOrderSizePendingReason?
         }
-        let feeScale = resolvedFeeScale
+        let feeScale = start.feeScale
         let stopped = SendableBox(false)
 
         @Sendable func recompute(_ input: SizingInput) -> SizingResult {
@@ -1897,10 +1881,8 @@ extension Arca {
             activeAssetBox.update { $0 = initial.data }
         }
 
-        let detail: ArcaObjectDetailResponse
-        do { detail = try await getObjectDetail(objectId: opts.objectId) }
-        catch { await priceStream.stop(); throw error }
-        let objectPath = detail.object.path
+        // The asset read above swallows its failure, a cancellation included.
+        if Task.isCancelled { await priceStream.stop(); throw CancellationError() }
         await ws.watchPath(objectPath)
 
         let exchangeStream = await ws.exchangeNotifications()
@@ -2044,6 +2026,69 @@ extension Arca {
             }
         )
         return stream
+    }
+}
+
+// MARK: - Max order size startup
+
+private struct MaxOrderSizeStart: Sendable {
+    let prices: MarketPriceStream
+    let exchangeState: ExchangeState
+    let objectPath: String
+    let activeAssetData: ActiveAssetData?
+    let feeScale: Double
+}
+
+extension Arca {
+    /// Everything ``watchMaxOrderSize(options:)`` needs before its first value.
+    /// No read depends on another's answer, so they run together: one after
+    /// another, a ticket waited for the sum of five round trips each time its
+    /// market, side or leverage changed.
+    private func startMaxOrderSize(_ opts: MaxOrderSizeWatchOptions) async throws -> MaxOrderSizeStart {
+        // Held outside the reads: leaving `readMaxOrderSizeStart` by an error
+        // cancels and waits for the others, so a price stream that had already
+        // opened is here to be stopped.
+        let opened = SendableBox<MarketPriceStream?>(nil)
+        do {
+            return try await readMaxOrderSizeStart(opts, opened: opened)
+        } catch {
+            await opened.value?.stop()
+            throw error
+        }
+    }
+
+    private func readMaxOrderSizeStart(
+        _ opts: MaxOrderSizeWatchOptions, opened: SendableBox<MarketPriceStream?>
+    ) async throws -> MaxOrderSizeStart {
+        async let prices = openPrices(for: opts.market, into: opened)
+        async let state = getExchangeState(objectId: opts.objectId)
+        async let detail = getObjectDetail(objectId: opts.objectId)
+        async let asset = try? getActiveAssetData(
+            objectId: opts.objectId,
+            market: opts.market,
+            applicationFeeTenthsBps: opts.builderFeeBps,
+            leverage: opts.leverage
+        )
+        async let feeScale = maxOrderSizeFeeScale(opts)
+        // The two reads that can fail come first, so a failure does not wait
+        // for prices.
+        let exchangeState = try await state
+        let objectPath = try await detail.object.path
+        return MaxOrderSizeStart(
+            prices: try await prices, exchangeState: exchangeState, objectPath: objectPath,
+            activeAssetData: await asset, feeScale: await feeScale)
+    }
+
+    private func openPrices(for market: String, into opened: SendableBox<MarketPriceStream?>) async throws -> MarketPriceStream {
+        let stream = try await watchPrices(markets: [market])
+        opened.update { $0 = stream }
+        return stream
+    }
+
+    private func maxOrderSizeFeeScale(_ opts: MaxOrderSizeWatchOptions) async -> Double {
+        if let scale = opts.feeScale { return scale }
+        guard let meta = try? await market(opts.market), let scale = meta.feeScale, scale > 0 else { return 1 }
+        return scale
     }
 }
 

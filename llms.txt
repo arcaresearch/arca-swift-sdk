@@ -394,6 +394,11 @@ progress during sustained arrivals. Structural acceptance and price publication
 share an epoch fence; server-priced sizing remains server authoritative. Swift
 `watchPrices.stop()` also ends its private updates worker. Kotlin exchange-watch
 startup and initial local sizing derivation explicitly use Dispatchers.Default.
+
+`watchMaxOrderSize` starts its price subscription and its exchange-state, object,
+asset and market reads together and returns after the slowest one (2.26.0). A
+failed exchange-state or object read is thrown without waiting for prices; a
+cancelled call releases its price subscription and throws.
 Order/fill events, critical state transitions and authoritative reconciliation are
 not routed through the replaceable calculation queue. This bounds the selected
 price calculation paths, not every SDK event stream or UI/GPU work. Render the

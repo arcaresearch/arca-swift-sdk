@@ -384,6 +384,82 @@ final class MaxOrderSizeWatchTests: XCTestCase {
         await arca.ws.disconnect()
     }
 
+    // MARK: - Startup
+
+    /// Gobi's 2026-12-29 report: a ticket waited for prices, then the account,
+    /// the market, the asset and the object, one after another. The fake server
+    /// answers nothing until all three reads have been asked for, and no price
+    /// has arrived either, so a read that waits for anything never shows up.
+    func testStartupReadsDoNotWaitForPricesOrForEachOther() async throws {
+        let reads: Set<String> = ["/api/v1/objects/obj_1", "/api/v1/objects/obj_1/exchange/state",
+                                  "/api/v1/objects/obj_1/exchange/active-asset-data"]
+        MaxOrderSizeMockProtocol.holdUntilRequested = reads
+        let arca = makeArca()
+        let watchTask = Task { try await arca.watchMaxOrderSize(options: startupOptions) }
+
+        let asked = await eventually { MaxOrderSizeMockProtocol.requestedPaths.isSuperset(of: reads) }
+        XCTAssertTrue(asked, "asked for only \(MaxOrderSizeMockProtocol.requestedPaths.sorted())")
+
+        MaxOrderSizeMockProtocol.holdUntilRequested = []
+        await arca.ws.injectMessage(#"{"type":"mids.snapshot","mids":{"hl:0:BTC":"80000"}}"#)
+        let stream = try await watchTask.value
+        XCTAssertNotNil(stream.activeAssetData.value)
+        XCTAssertEqual(stream.activeAssetData.value?.maintenanceMarginRate, "0.01")
+        await stream.stop()
+        await arca.ws.disconnect()
+    }
+
+    func testFailedAccountReadIsThrownWithoutWaitingForPrices() async throws {
+        MaxOrderSizeMockProtocol.exchangeStateStatus = 404
+        let arca = makeArca()
+        let failed = SendableBox(false)
+        let watchTask = Task {
+            do { _ = try await arca.watchMaxOrderSize(options: startupOptions) } catch { failed.update { $0 = true } }
+        }
+        // No price is ever sent.
+        let threw = await eventually { failed.value }
+        XCTAssertTrue(threw)
+        watchTask.cancel()
+        await watchTask.value
+        let markets = await arca.ws.marketDataDiagnostics.requestedPriceMarkets
+        XCTAssertEqual(markets, 0, "a failed start must release its price interest")
+        await arca.ws.disconnect()
+    }
+
+    func testCancelledStartReleasesItsPriceInterest() async throws {
+        let arca = makeArca()
+        let appPricesTask = Task { try await arca.watchPrices(markets: ["hl:0:ADA"]) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await arca.ws.injectMessage(#"{"type":"mids.snapshot","mids":{"hl:0:ADA":"0.5"}}"#)
+        let appPrices = try await appPricesTask.value
+
+        // Prices open at once from the retained map; the reads are still held.
+        MaxOrderSizeMockProtocol.holdUntilRequested = ["never"]
+        let watchTask = Task { try await arca.watchMaxOrderSize(options: startupOptions) }
+        let opened = await eventually { await arca.ws.marketDataDiagnostics.requestedPriceMarkets == 2 }
+        XCTAssertTrue(opened)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        watchTask.cancel()
+        do {
+            _ = try await watchTask.value
+            XCTFail("a cancelled start must not hand back a running stream")
+        } catch {}
+        let markets = await arca.ws.marketDataDiagnostics.requestedPriceMarkets
+        XCTAssertEqual(markets, 1, "only the app's own price watch is left")
+        await appPrices.stop()
+        await arca.ws.disconnect()
+    }
+
+    private let startupOptions = MaxOrderSizeWatchOptions(objectId: "obj_1", market: "hl:0:BTC", side: .buy, leverage: 5, feeScale: 1.0)
+
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<100 {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return await condition()
+    }
+
     private func makeArca() -> Arca {
         try! Arca(
             token: fakeJwt(),
@@ -416,6 +492,35 @@ private final class MaxOrderSizeMockProtocol: URLProtocol {
     private static var _exchangePricingMode: String?
     private static var _refreshIntervalMs: Int?
     private static var _markPx: String = "80000"
+    private static var _exchangeStateStatus = 200
+    private static var _requestedPaths: Set<String> = []
+    private static var _holdUntilRequested: Set<String> = []
+    private static var _held: [() -> Void] = []
+
+    static var exchangeStateStatus: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _exchangeStateStatus }
+        set { lock.lock(); _exchangeStateStatus = newValue; lock.unlock() }
+    }
+
+    static var requestedPaths: Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return _requestedPaths
+    }
+
+    /// No response is sent until every one of these paths has been requested.
+    static var holdUntilRequested: Set<String> {
+        get { lock.lock(); defer { lock.unlock() }; return _holdUntilRequested }
+        set { lock.lock(); _holdUntilRequested = newValue; lock.unlock(); releaseHeld() }
+    }
+
+    private static func releaseHeld() {
+        lock.lock()
+        let ready = _requestedPaths.isSuperset(of: _holdUntilRequested) ? _held : []
+        if !ready.isEmpty { _held = [] }
+        lock.unlock()
+        ready.forEach { $0() }
+    }
+
     static var refreshIntervalMs: Int? {
         get { lock.lock(); defer { lock.unlock() }; return _refreshIntervalMs }
         set { lock.lock(); _refreshIntervalMs = newValue; lock.unlock() }
@@ -451,6 +556,10 @@ private final class MaxOrderSizeMockProtocol: URLProtocol {
         _exchangePricingMode = nil
         _refreshIntervalMs = nil
         _markPx = "80000"
+        _exchangeStateStatus = 200
+        _requestedPaths = []
+        _holdUntilRequested = []
+        _held = []
         lock.unlock()
     }
 
@@ -566,16 +675,29 @@ private final class MaxOrderSizeMockProtocol: URLProtocol {
             body = body.replacingOccurrences(of: "\"account\":", with: "\"stateRefreshIntervalMs\":\(interval),\"account\":")
         }
 
+        if url.path.hasSuffix("/exchange/state"), Self.exchangeStateStatus != 200 {
+            status = Self.exchangeStateStatus
+            body = #"{"success":false,"error":{"code":"NOT_FOUND","message":"Not found"}}"#
+        }
+
         let response = HTTPURLResponse(
             url: url,
             statusCode: status,
             httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json"]
         )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        Self.lock.lock()
+        Self._requestedPaths.insert(url.path)
+        Self._held.append { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: Data(body.utf8))
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        Self.lock.unlock()
+        Self.releaseHeld()
     }
 
-    override func stopLoading() {}
+    private var stopped = false
+    override func stopLoading() { stopped = true }
 }
