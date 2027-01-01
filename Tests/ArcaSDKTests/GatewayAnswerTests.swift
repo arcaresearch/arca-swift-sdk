@@ -98,6 +98,26 @@ final class GatewayAnswerTests: XCTestCase {
         }
     }
 
+    /// JSON that is not Arca's error form, as something in front of Arca may send.
+    func testAnAnswerInJsonThatIsNotArcasHasNoErrorCode() async throws {
+        let arca = try sdk()
+        for body in [#"{"message":"upstream error"}"#, #"{"error":"upstream error"}"#, "[]"] {
+            let calls: [(Int, () async throws -> Void)] = [
+                (1, { _ = try await arca.updateIsolatedMargin(objectId: "obj_1", market: "hl:0:BTC", amount: "10") }),
+                (3, { _ = try await arca.transfer(path: "/op/1", from: "/a", to: "/b", amount: "10").submitted }),
+            ]
+            for (times, call) in calls {
+                GatewayProtocol.reset()
+                GatewayProtocol.answer(503, body)
+                let error = await failure(call)
+                XCTAssertEqual(GatewayProtocol.methods.count, times, body)
+                guard case .unknown("HTTP_503", _, _)? = error as? ArcaError else {
+                    XCTFail("\(body): \(String(describing: error))"); continue
+                }
+            }
+        }
+    }
+
     func testAFailedOperationIsDescribedByItsFailureMessage() throws {
         func described(_ failureMessage: String) throws -> String? {
             let operation = try JSONDecoder().decode(Operation.self, from: Data("""
