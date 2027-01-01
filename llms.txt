@@ -81,6 +81,23 @@ before this one failed to decode any response containing an operation in
 review (including the object detail fetched by `watchExchangeState`), so the
 server reports such an operation as `pending` to them.
 
+## Errors and repeated requests
+
+`ArcaError.operationFailed(operation:)` describes itself (`localizedDescription`)
+with the operation's `failureMessage`, or "This operation could not be
+completed." when it has none, so it can be shown to a person. The id, the state
+and the raw `outcome` are on the operation.
+
+A read answered 502, 503 or 504 is repeated, at most twice. A mutation is sent
+once, because the first one may have been carried out although its answer was
+lost. Only a mutation with an operation path (`path`, `operationPath`) is
+repeated, and only when the answer has no error code: the server answers the
+same path with the same operation. Deleting an object, leverage and margin changes, payment
+links, nonces and co-signed hops are never repeated. The error keeps the
+server's code and `errorId` on these statuses too, as `.unknown(code:message:errorId:)`
+where no case of its own exists. Before you send a mutation without a path
+again, read what became of it.
+
 ## Hyperliquid order response compatibility
 
 Account snapshots, order lists and individual-order reads use canonical

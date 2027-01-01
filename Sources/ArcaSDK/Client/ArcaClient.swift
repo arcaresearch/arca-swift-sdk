@@ -16,7 +16,11 @@ public enum AuthRefreshTrigger: Sendable {
 /// Uses `URLSession` for networking. Handles:
 /// - Bearer token injection on every request
 /// - Standard `{ success, data, error }` envelope unwrapping
-/// - Automatic retries for transient errors (502/503/504 and network failures)
+/// - Repeating a read answered 502, 503 or 504, at most twice. A mutation is
+///   sent once, because the first one may have been carried out although its
+///   answer was lost. The SDK's own methods repeat one only when it carries an
+///   operation path, by which the server recognises it, and only when the
+///   answer has no error code
 /// - Single auth-refresh retry via `onUnauthorized` (token provider refresh)
 ///   on 401, and on 403 `FORBIDDEN` / `REALM_SCOPE_MISMATCH`
 ///
@@ -91,28 +95,39 @@ public final class ArcaClient: @unchecked Sendable {
     // MARK: - Public HTTP Methods
 
     public func get<T: Decodable>(_ path: String, query: [String: String]? = nil) async throws -> T {
-        try await executeWithAuthRetry(method: "GET", path: path, query: query)
+        try await executeWithAuthRetry(method: "GET", path: path, query: query, repeating: .always)
     }
 
     public func post<T: Decodable>(_ path: String, query: [String: String]? = nil, body: (any Encodable)? = nil) async throws -> T {
         try await executeWithAuthRetry(method: "POST", path: path, query: query, body: body)
     }
 
+    /// `post` for a body that carries `operationPath`: the server answers a
+    /// second one with the operation of the first. Without a path it is sent once.
+    func post<T: Decodable>(_ path: String, body: any Encodable, operationPath: String?) async throws -> T {
+        try await executeWithAuthRetry(method: "POST", path: path, body: body, repeating: .forOperationPath(operationPath))
+    }
+
     /// Funding mutations are one transmission. An unknown answer is recovered
     /// by the caller's original request identity, never an automatic replay.
     func postOnce<T: Decodable>(_ path: String, body: any Encodable) async throws -> T {
         try Task.checkCancellation()
-        return try await requestOnce(method: "POST", path: path, body: body, classifyTransient: false)
+        return try await requestWithRetry(method: "POST", path: path, body: body, repeating: .never)
     }
 
     /// `postOnce` for a route that takes its realm in the query.
     func postOnce<T: Decodable>(_ path: String, query: [String: String], body: any Encodable) async throws -> T {
         try Task.checkCancellation()
-        return try await requestOnce(method: "POST", path: path, query: query, body: body, classifyTransient: false)
+        return try await requestWithRetry(method: "POST", path: path, query: query, body: body, repeating: .never)
     }
 
     public func patch<T: Decodable>(_ path: String, query: [String: String]? = nil, body: (any Encodable)? = nil) async throws -> T {
         try await executeWithAuthRetry(method: "PATCH", path: path, query: query, body: body)
+    }
+
+    /// `patch` for a body that carries `operationPath`, as the `post` above.
+    func patch<T: Decodable>(_ path: String, body: any Encodable, operationPath: String?) async throws -> T {
+        try await executeWithAuthRetry(method: "PATCH", path: path, body: body, repeating: .forOperationPath(operationPath))
     }
 
     public func put<T: Decodable>(_ path: String, query: [String: String]? = nil, body: (any Encodable)? = nil) async throws -> T {
@@ -123,16 +138,22 @@ public final class ArcaClient: @unchecked Sendable {
         try await executeWithAuthRetry(method: "DELETE", path: path, query: query)
     }
 
+    /// `delete` for a query that carries `operationPath`, as the `post` above.
+    func delete<T: Decodable>(_ path: String, query: [String: String], operationPath: String?) async throws -> T {
+        try await executeWithAuthRetry(method: "DELETE", path: path, query: query, repeating: .forOperationPath(operationPath))
+    }
+
     // MARK: - Auth Retry Wrapper
 
     private func executeWithAuthRetry<T: Decodable>(
         method: String,
         path: String,
         query: [String: String]? = nil,
-        body: (any Encodable)? = nil
+        body: (any Encodable)? = nil,
+        repeating: RepeatRule = .never
     ) async throws -> T {
         do {
-            return try await requestWithRetry(method: method, path: path, query: query, body: body)
+            return try await requestWithRetry(method: method, path: path, query: query, body: body, repeating: repeating)
         } catch {
             // A 403 on a provider-backed client can mean the cached token is
             // valid but scoped to a different identity than the provider would
@@ -152,7 +173,7 @@ public final class ArcaClient: @unchecked Sendable {
             do {
                 let newToken = try await onUnauthorized(trigger)
                 self.token = newToken
-                return try await requestWithRetry(method: method, path: path, query: query, body: body)
+                return try await requestWithRetry(method: method, path: path, query: query, body: body, repeating: repeating)
             } catch {
                 log.error("auth", "token refresh failed after \(status)", error: error,
                           metadata: ["httpMethod": method, "path": path])
@@ -179,11 +200,36 @@ public final class ArcaClient: @unchecked Sendable {
 
     // MARK: - Retry Logic
 
+    /// Whether a request answered 502, 503 or 504 is sent again.
+    private enum RepeatRule {
+        /// A read: it changes nothing.
+        case always
+        /// A mutation with an operation path. An answer with an error code is
+        /// the server's own and stands; one without comes from something
+        /// between the client and the server.
+        case unlessCoded
+        /// Any other mutation: a second one may be carried out a second time.
+        case never
+
+        static func forOperationPath(_ path: String?) -> RepeatRule {
+            (path ?? "").isEmpty ? .never : .unlessCoded
+        }
+
+        func allows(_ failure: TransientHTTPError) -> Bool {
+            switch self {
+            case .always: return true
+            case .unlessCoded: return !failure.coded
+            case .never: return false
+            }
+        }
+    }
+
     private func requestWithRetry<T: Decodable>(
         method: String,
         path: String,
         query: [String: String]? = nil,
-        body: (any Encodable)? = nil
+        body: (any Encodable)? = nil,
+        repeating: RepeatRule
     ) async throws -> T {
         var lastError: Error?
 
@@ -191,12 +237,12 @@ public final class ArcaClient: @unchecked Sendable {
             try Task.checkCancellation()
             do {
                 return try await requestOnce(method: method, path: path, query: query, body: body)
-            } catch {
-                lastError = error
-                if !Self.isTransient(error) || attempt == Self.maxRetries {
-                    throw error
+            } catch let failure as TransientHTTPError {
+                lastError = failure.underlying
+                if attempt == Self.maxRetries || !repeating.allows(failure) {
+                    throw failure.underlying
                 }
-                log.warning("network", "transient failure, retrying", error: error,
+                log.warning("network", "transient failure, retrying", error: failure.underlying,
                             metadata: [
                                 "httpMethod": method,
                                 "path": path,
@@ -215,8 +261,7 @@ public final class ArcaClient: @unchecked Sendable {
         method: String,
         path: String,
         query: [String: String]? = nil,
-        body: (any Encodable)? = nil,
-        classifyTransient: Bool = true
+        body: (any Encodable)? = nil
     ) async throws -> T {
         let url = buildURL(path: path, query: query)
         var request = URLRequest(url: url)
@@ -254,10 +299,6 @@ public final class ArcaClient: @unchecked Sendable {
             throw ArcaError.networkError(underlying: URLError(.badServerResponse))
         }
 
-        if classifyTransient && Self.transientStatuses.contains(httpResponse.statusCode) {
-            throw TransientHTTPError(statusCode: httpResponse.statusCode)
-        }
-
         log.debug("network", "response", metadata: [
             "httpMethod": method,
             "path": path,
@@ -267,8 +308,18 @@ public final class ArcaClient: @unchecked Sendable {
         do {
             return try unwrap(data: data, statusCode: httpResponse.statusCode,
                               method: method, path: path)
-        } catch ArcaError.nonJsonResponse(let statusCode, let body) {
-            throw ArcaError.nonJsonResponse(statusCode: statusCode, body: "[\(method) \(path)] \(body)")
+        } catch {
+            let statusCode = httpResponse.statusCode
+            let transient = Self.transientStatuses.contains(statusCode)
+            let coded = transient && (try? decoder.decode(APIResponse<EmptyData>.self, from: data))?.error != nil
+            var failure = error
+            if case ArcaError.nonJsonResponse(_, let body) = error {
+                failure = ArcaError.nonJsonResponse(statusCode: statusCode, body: "[\(method) \(path)] \(body)")
+            } else if transient && !coded {
+                // Not Arca's envelope: the status says more than the decoder.
+                failure = ArcaError.unknown(code: "HTTP_\(statusCode)", message: "Request failed with status \(statusCode)", errorId: nil)
+            }
+            throw transient ? TransientHTTPError(underlying: failure, coded: coded) : failure
         }
     }
 
@@ -417,21 +468,17 @@ public final class ArcaClient: @unchecked Sendable {
         }
         return components.url!
     }
-
-    // MARK: - Transient Detection
-
-    private static func isTransient(_ error: Error) -> Bool {
-        if error is TransientHTTPError { return true }
-        if (error as? URLError) != nil { return true }
-        return false
-    }
 }
 
 // MARK: - Internal Helpers
 
-/// Sentinel error for transient HTTP status codes (502/503/504).
+/// An answer with HTTP status 502, 503 or 504. Never thrown to the caller, who
+/// gets `underlying`.
 private struct TransientHTTPError: Error {
-    let statusCode: Int
+    /// The error the answer stands for, with its code when it has one.
+    let underlying: Error
+    /// Whether the answer is the server's own, with an error code.
+    let coded: Bool
 }
 
 /// `data` placeholder for envelopes read only for their error.

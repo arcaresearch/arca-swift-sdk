@@ -53,7 +53,7 @@ extension Arca {
                 type: "exchange",
                 metadata: metadataString,
                 operationPath: operationPath
-            ))
+            ), operationPath: operationPath)
         }
     }
 
@@ -247,7 +247,7 @@ extension Arca {
                 sizeTolerance: effectiveTolerance,
                 isolated: isolated == true ? true : nil,
                 ocoGroupId: ocoGroupId, leverageMode: leverageMode, slippageBps: slippageBps
-            ))
+            ), operationPath: path)
             await capture.submitted(response.operation, objectId: objectId)
             return response
             } catch { await capture.stop(); throw error }
@@ -393,7 +393,8 @@ extension Arca {
         operationHandle { [self] in
             try await client.delete(
                 "/objects/\(objectId)/exchange/orders/\(orderId)",
-                query: ["realmId": realm, "path": path]
+                query: ["realmId": realm, "path": path],
+                operationPath: path
             )
         }
     }
@@ -423,7 +424,8 @@ extension Arca {
         operationHandle { [self] in
             try await client.patch(
                 "/objects/\(objectId)/exchange/orders/\(orderId)",
-                body: ModifyOrderBody(realmId: realm, path: path, newSize: newSize)
+                body: ModifyOrderBody(realmId: realm, path: path, newSize: newSize),
+                operationPath: path
             )
         }
     }
@@ -521,7 +523,7 @@ extension Arca {
                 useMax: nil,
                 sizeTolerance: nil,
                 isolated: effectiveIsolated ? true : nil
-            ))
+            ), operationPath: path)
             }
         }
 
@@ -679,7 +681,7 @@ extension Arca {
                 sizeTolerance: nil,
                 isolated: effIsolated ? true : nil,
                 ocoGroupId: ocoGroupId
-            ))
+            ), operationPath: path)
             return try await cancelReplacedTriggers(replaced, tpsl: tpsl, path: path, objectId: objectId, response: response)
             }
         }
@@ -906,7 +908,8 @@ extension Arca {
             for capture in captures.values { await capture.start() }
             do {
                 let resp: OrderOperationResponse = try await client.post(
-                    "/objects/\(objectId)/exchange/orders/batch", body: body
+                    "/objects/\(objectId)/exchange/orders/batch", body: body,
+                    operationPath: path
                 )
                 try throwIfOperationFailed(resp.operation)
                 for capture in captures.values { await capture.submitted(resp.operation, objectId: objectId) }

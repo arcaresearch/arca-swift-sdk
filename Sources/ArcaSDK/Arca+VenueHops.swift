@@ -72,7 +72,7 @@ extension Arca {
                     sourceArcaPath: from,
                     targetArcaPath: to,
                     amount: amount
-                ))
+                ), operationPath: path)
                 return VenueHopResponse(operation: plain.operation, boundaryId: nil, targetBoundaryId: nil)
             } catch let error as ArcaError {
                 // Only the armed-boundary refusal is recoverable here, and

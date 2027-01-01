@@ -33,7 +33,7 @@ extension Arca {
                 targetArcaPath: to,
                 amount: amount,
                 feeOverride: feeOverride
-            ))
+            ), operationPath: path)
         }
     }
 
@@ -63,7 +63,7 @@ extension Arca {
                 amount: amount,
                 path: path,
                 senderAddress: senderAddress
-            ))
+            ), operationPath: path)
         }
     }
 
@@ -92,7 +92,7 @@ extension Arca {
                 amount: amount,
                 destinationAddress: destinationAddress ?? "",
                 path: path
-            ))
+            ), operationPath: path)
         }
     }
 }

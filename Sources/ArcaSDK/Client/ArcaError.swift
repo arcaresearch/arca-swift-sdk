@@ -50,7 +50,9 @@ public enum ArcaError: Error, Sendable {
     case nonJsonResponse(statusCode: Int, body: String)
 
     /// The operation completed with a non-success terminal state (`failed` or `expired`).
-    /// The full `Operation` is available for inspection (e.g. `operation.outcome`).
+    /// Its description is the operation's `failureMessage`, which can be shown to
+    /// a person. The full `Operation` is available for inspection: its `id`,
+    /// its `state`, and the raw `operation.outcome`.
     case operationFailed(operation: Operation)
 
     /// The operation would move value out of a co-sign-armed boundary without
@@ -226,8 +228,8 @@ extension ArcaError: LocalizedError {
             let preview = body.prefix(200)
             return "Non-JSON response (HTTP \(status)): \(preview)"
         case .operationFailed(let op):
-            let reason = op.outcome ?? op.state.rawValue
-            return "Operation \(op.id) \(op.state.rawValue): \(reason)"
+            if let message = op.failureMessage, !message.isEmpty { return message }
+            return "This operation could not be completed."
         case .cosignRequired(let message, _, _): return message
         case .cosignNonceUsed(let message, _, _): return message
         case .unknown(let code, let message, _): return "\(code): \(message)"

@@ -25,7 +25,7 @@ extension Arca {
                 type: "denominated",
                 metadata: metadata,
                 operationPath: operationPath
-            ))
+            ), operationPath: operationPath)
         }
     }
 
@@ -52,7 +52,7 @@ extension Arca {
                 type: type.rawValue,
                 metadata: metadata,
                 operationPath: operationPath
-            ))
+            ), operationPath: operationPath)
         }
     }
 

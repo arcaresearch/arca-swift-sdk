@@ -45,7 +45,7 @@ extension Arca {
                 reduceOnly: reduceOnly,
                 leverage: leverage,
                 slippageBps: slippageBps
-            ))
+            ), operationPath: path)
         }
     }
 
