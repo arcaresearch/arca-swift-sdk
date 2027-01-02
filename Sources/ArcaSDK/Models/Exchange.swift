@@ -296,6 +296,15 @@ public struct SimFill: Codable, Sendable {
     public let createdAt: String?
 }
 
+/// The funding of one position, as an `exchange.funding` event carries it.
+/// `payment` is signed: negative means the account paid.
+///
+/// On the simulated venue `settled` says which of two kinds the event is.
+/// `false` is a notice of one hour's amount; nothing is booked yet, and
+/// `accountId` is empty. `true` is the booking. It can cover several hours,
+/// those of earlier notices included, so `side`, `size`, `price` and
+/// `fundingRate` are empty. Add up one kind or the other, never both. On other
+/// venues `settled` is `nil` and the event is the venue's own payment.
 public struct FundingPayment: Codable, Sendable {
     public let accountId: String
     public let market: String
@@ -304,6 +313,21 @@ public struct FundingPayment: Codable, Sendable {
     public let price: String
     public let fundingRate: String
     public let payment: String
+    public let settled: Bool?
+}
+
+extension FundingPayment {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId) ?? ""
+        market = try c.decode(String.self, forKey: .market)
+        side = try c.decodeIfPresent(String.self, forKey: .side) ?? ""
+        size = try c.decodeIfPresent(String.self, forKey: .size) ?? ""
+        price = try c.decodeIfPresent(String.self, forKey: .price) ?? ""
+        fundingRate = try c.decodeIfPresent(String.self, forKey: .fundingRate) ?? ""
+        payment = try c.decode(String.self, forKey: .payment)
+        settled = try c.decodeIfPresent(Bool.self, forKey: .settled)
+    }
 }
 
 public struct SimFeeTierEntry: Codable, Sendable {

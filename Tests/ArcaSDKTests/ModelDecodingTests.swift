@@ -352,6 +352,25 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(event.operation?.type.rawValue, "future_operation")
     }
 
+    /// The simulated venue leaves out what does not apply: a notice the account, a booking the
+    /// position. An event that does not decode never reaches the app.
+    func testFundingNoticeAndBookingDecode() throws {
+        func funding(_ payload: String) throws -> FundingPayment {
+            let json = Data(#"{"type":"exchange.funding","entityId":"obj_1","funding":\#(payload)}"#.utf8)
+            return try XCTUnwrap(decoder.decode(RealmEvent.self, from: json).funding)
+        }
+        let notice = try funding(#"{"market":"hl:0:BTC","side":"long","size":"0.5","price":"65000","fundingRate":"0.0001","payment":"-3.25","source":"accrual","settled":false}"#)
+        XCTAssertEqual(notice.settled, false)
+        XCTAssertEqual(notice.size, "0.5")
+        XCTAssertEqual(notice.accountId, "")
+        let booking = try funding(#"{"accountId":"act_1","market":"hl:0:BTC","payment":"-9.75","source":"accrual","settled":true,"fromSeq":7,"toSeq":10}"#)
+        XCTAssertEqual(booking.settled, true)
+        XCTAssertEqual(booking.payment, "-9.75")
+        XCTAssertEqual(booking.side, "")
+        let venue = try funding(#"{"accountId":"act_1","market":"hl:0:BTC","side":"long","size":"1","price":"2","fundingRate":"3","payment":"-6","fundingWindow":"w"}"#)
+        XCTAssertNil(venue.settled)
+    }
+
     func testOperationDecodingWithParsedOutcomeContainingArray() throws {
         let json = """
         {
